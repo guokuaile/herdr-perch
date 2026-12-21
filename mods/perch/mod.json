@@ -1,0 +1,25 @@
+{
+  "title": "栖木 · Perch",
+  "place": "none",
+  "overlay": {
+    "kind": "dialog",
+    "width": 1,
+    "height": 1,
+    "frame": "none"
+  },
+  "palette": [
+    {
+      "title": "Perch · Activity",
+      "command": "mod.open",
+      "args": {
+        "name": "perch"
+      },
+      "words": "动态 伙伴 漫游 场景 collection scenes"
+    },
+    {
+      "title": "栖木 · 项目命令",
+      "command": "perch.project",
+      "words": "project commands test build run"
+    }
+  ]
+}

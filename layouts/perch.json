@@ -1,0 +1,477 @@
+{
+  "id": "root",
+  "options": {
+    "wallpaper": {
+      "kind": "choice",
+      "label": "终端背景",
+      "description": "侧栏与终端共用壁纸。使用右下角的图片按钮更换图片或复制会话背景。",
+      "default": "off",
+      "choices": [
+        {
+          "value": "off",
+          "label": "关闭"
+        },
+        {
+          "value": "faint",
+          "label": "淡"
+        },
+        {
+          "value": "normal",
+          "label": "标准"
+        },
+        {
+          "value": "clear",
+          "label": "清晰"
+        }
+      ],
+      "set": {
+        "off": {
+          "root": {
+            "terminal_opacity": 1,
+            "background": "background"
+          },
+          "bottom": {
+            "background": "background"
+          },
+          "body": {
+            "background": "background"
+          },
+          "main": {
+            "content": {
+              "pane": {
+                "background": "background"
+              }
+            }
+          }
+        },
+        "faint": {
+          "root": {
+            "terminal_opacity": 0
+          },
+          "bottom": {
+            "background": "chrome"
+          },
+          "body": {
+            "background": "chrome"
+          }
+        },
+        "normal": {
+          "root": {
+            "terminal_opacity": 0
+          },
+          "bottom": {
+            "background": "canvas"
+          },
+          "body": {
+            "background": "canvas"
+          }
+        },
+        "clear": {
+          "root": {
+            "terminal_opacity": 0
+          },
+          "bottom": {
+            "background": null
+          },
+          "body": {
+            "background": null
+          }
+        }
+      }
+    },
+    "desktop_glass": {
+      "kind": "choice",
+      "label": "桌面毛玻璃",
+      "description": "侧栏与终端一起显示模糊桌面。关闭后恢复原背景。",
+      "default": "glassOff",
+      "choices": [
+        {
+          "value": "glassOff",
+          "label": "关闭"
+        },
+        {
+          "value": "glass10",
+          "label": "10%"
+        },
+        {
+          "value": "glass20",
+          "label": "20%"
+        },
+        {
+          "value": "glass30",
+          "label": "30%"
+        }
+      ],
+      "set": {
+        "glass10": {
+          "root": {
+            "terminal_opacity": 0,
+            "background": "#00000000"
+          },
+          "bottom": {
+            "background": "background"
+          },
+          "body": {
+            "background": null
+          },
+          "sidebar": {
+            "background": null
+          },
+          "sheet": {
+            "background": null
+          },
+          "main": {
+            "content": {
+              "pane": {
+                "background": null
+              }
+            }
+          }
+        },
+        "glass20": {
+          "root": {
+            "terminal_opacity": 0,
+            "background": "#00000000"
+          },
+          "bottom": {
+            "background": "background"
+          },
+          "body": {
+            "background": null
+          },
+          "sidebar": {
+            "background": null
+          },
+          "sheet": {
+            "background": null
+          },
+          "main": {
+            "content": {
+              "pane": {
+                "background": null
+              }
+            }
+          }
+        },
+        "glass30": {
+          "root": {
+            "terminal_opacity": 0,
+            "background": "#00000000"
+          },
+          "bottom": {
+            "background": "background"
+          },
+          "body": {
+            "background": null
+          },
+          "sidebar": {
+            "background": null
+          },
+          "sheet": {
+            "background": null
+          },
+          "main": {
+            "content": {
+              "pane": {
+                "background": null
+              }
+            }
+          }
+        }
+      }
+    },
+    "desk_wallpaper": {
+      "kind": "choice",
+      "label": "会话管理背景",
+      "description": "仅控制会话收件箱的壁纸亮度，动态场景独立。",
+      "default": "faint",
+      "choices": [
+        {
+          "value": "off",
+          "label": "关闭"
+        },
+        {
+          "value": "faint",
+          "label": "淡"
+        },
+        {
+          "value": "normal",
+          "label": "标准"
+        },
+        {
+          "value": "clear",
+          "label": "清晰"
+        }
+      ]
+    },
+    "auto_hide_bar": {
+      "kind": "switch",
+      "label": "自动隐藏顶栏",
+      "description": "移到终端窗口上沿显示，移开后收起。Mac 非全屏且隐藏侧栏时保留顶栏。",
+      "default": false
+    }
+  },
+  "type": "column",
+  "children": [
+    {
+      "id": "title-strip",
+      "type": "row",
+      "children": [
+        {
+          "id": "perch-nav",
+          "type": "block",
+          "content": {
+            "mod": "perch"
+          },
+          "size": {
+            "px": 190
+          },
+          "window_drag": true
+        },
+        {
+          "id": "tabs",
+          "type": "block",
+          "content": {
+            "mod": "perch-tabs"
+          },
+          "size": {
+            "weight": 1
+          },
+          "window_drag": true
+        }
+      ],
+      "size": {
+        "px": 34
+      },
+      "background": "background",
+      "resizable": false
+    },
+    {
+      "id": "body",
+      "type": "row",
+      "children": [
+        {
+          "id": "sidebar",
+          "type": "column",
+          "children": [
+            {
+              "id": "mac-inset",
+              "type": "row",
+              "children": [],
+              "size": {
+                "px": 32
+              },
+              "hidden": true,
+              "window_drag": true
+            },
+            {
+              "id": "lists",
+              "type": "column",
+              "children": [
+                {
+                  "id": "perch-spaces",
+                  "type": "block",
+                  "content": {
+                    "mod": "perch",
+                    "props": {
+                      "companion": true
+                    }
+                  },
+                  "size": {
+                    "weight": 1.100000023841858
+                  },
+                  "min": 140,
+                  "resizable": false
+                },
+                {
+                  "id": "agents",
+                  "type": "block",
+                  "content": {
+                    "mod": "perch-agents"
+                  },
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 150
+                }
+              ],
+              "divider": {
+                "width": 1,
+                "color": "border",
+                "hover": "accent",
+                "active": "accent"
+              }
+            }
+          ],
+          "size": {
+            "px": 211
+          },
+          "min": 76,
+          "max": 440,
+          "background": "chrome",
+          "resizable": false
+        },
+        {
+          "id": "work",
+          "type": "column",
+          "children": [
+            {
+              "id": "sheet",
+              "type": "row",
+              "children": [
+                {
+                  "id": "main",
+                  "type": "block",
+                  "content": {
+                    "tab": "active",
+                    "pane": {
+                      "header": {
+                        "content": {
+                          "mod": "perch"
+                        },
+                        "height": 24
+                      },
+                      "border": {
+                        "width": 0.5,
+                        "color": "border"
+                      },
+                      "focus": {
+                        "width": 0.5,
+                        "color": "border"
+                      },
+                      "focus_lone": false,
+                      "veil": 0.05000000074505806,
+                      "radius": 0,
+                      "gap": 0
+                    }
+                  },
+                  "min": 260
+                },
+                {
+                  "id": "panel",
+                  "type": "column",
+                  "children": [
+                    {
+                      "id": "panel-body",
+                      "type": "stack",
+                      "children": [
+                        {
+                          "id": "files",
+                          "type": "block",
+                          "content": {
+                            "mod": "files",
+                            "props": {
+                              "bare": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "changes",
+                          "type": "block",
+                          "content": {
+                            "mod": "changes",
+                            "props": {
+                              "bare": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "review",
+                          "type": "block",
+                          "content": {
+                            "mod": "perch-review"
+                          }
+                        }
+                      ],
+                      "active": "files"
+                    }
+                  ],
+                  "size": {
+                    "px": 382
+                  },
+                  "min": 284,
+                  "max": 1800,
+                  "hidden": true,
+                  "background": "background"
+                }
+              ],
+              "background": "chrome",
+              "divider": {
+                "width": 1,
+                "color": "border",
+                "hover": "accent",
+                "active": "accent"
+              }
+            }
+          ],
+          "resizable": false
+        }
+      ],
+      "background": "canvas",
+      "divider": {
+        "width": 1,
+        "color": "border",
+        "hover": "accent",
+        "active": "accent"
+      }
+    },
+    {
+      "id": "bottom",
+      "type": "row",
+      "children": [
+        {
+          "id": "status",
+          "type": "block",
+          "content": {
+            "mod": "perch-tabs",
+            "props": {
+              "footer": true
+            }
+          }
+        },
+        {
+          "id": "perch-tools",
+          "type": "block",
+          "content": {
+            "mod": "perch",
+            "props": {
+              "toolbar": true
+            }
+          },
+          "size": {
+            "px": 260
+          }
+        }
+      ],
+      "size": {
+        "px": 30
+      },
+      "background": "canvas",
+      "resizable": false
+    }
+  ],
+  "title": "栖木 · Perch",
+  "background": {
+    "image": "mods/perch/lands/lantern.png",
+    "fit": "cover"
+  },
+  "theme": {
+    "dark": "perch-night",
+    "light": "perch-day"
+  },
+  "font_size": 12,
+  "font_weight": 400,
+  "font_weight_bold": 600,
+  "terminal_padding": [
+    10,
+    0
+  ],
+  "terminal_opacity": 1,
+  "resizable": false,
+  "titlebar": "none",
+  "traffic_lights": [
+    13,
+    13
+  ],
+  "preview": "mods/perch/cover.png"
+}

@@ -1,0 +1,217 @@
+const vm=require("vm"),fs=require("fs"),assert=require("node:assert/strict");
+const source=fs.readFileSync(process.argv[2]+"/mods/perch/launch.js","utf8");
+const events=[],handlers=new Map(),presses=new Map(),out=[],wall={wallpaper:"normal",desk_wallpaper:"off"};
+const saved={layout:"perch"},root={background:{image:"mods/perch/lands/vale.png"}};
+const labels=[];
+function item(){let id; const v=new Proxy({}, {get(_,k){return function(...args){
+ if(k==="child"&&typeof args[0]==="string")labels.push(args[0]);
+ if(k==="id") id=args[0];
+ if(k==="on_click"&&id) handlers.set(id,args[0]);
+ if(k==="on_mouse_down"&&id) presses.set(id,args[1]);
+ if(k==="when"&&args[0]) args[1](v);
+ return v;
+};}});return v;}
+let space={id:'here',active:true,machine:null};
+let dark=false;
+const api={View:class{},v_flex:item,theme:()=>({}),h_flex:item,div:item,svg:item,image:item,checking:()=>false,focused:()=>({terminal:'t2',cwd:'/local'}),
+settings:()=>({zoom:1,dark}),openOverlay:o=>events.push(o),
+spaces:()=>space?[space]:[],run:(name,args)=>events.push([name,args]),scenes:[["vale","test"]],layoutOptions:()=>wall,
+layout:()=>root,appHome:()=>"/home",props:()=>({wall:"desk",overlay:"test"}),shared:key=>saved[key],setShared:(k,v)=>saved[k]=v,
+readTextFile:async()=>JSON.stringify({layouts:{perch:wall}}),writeTextFile:async(p,t)=>Object.assign(wall,JSON.parse(t).layouts.perch),
+closeOverlay:id=>out.push(id),notify:msg=>out.push(msg),exec:async()=>{throw new Error("Untrusted picker path")}};
+const Launcher=vm.runInNewContext(source.replace(/^import .*;$/gm,"").replace(/^export /gm,"")+"\nLauncher",api);
+const app=new Launcher();
+for(const active of [true,false])for(dark of [true,false]){
+ if(!active)space=null;
+ app.tools();
+ assert.deepEqual([...handlers.keys()].sort(),['perch-claude','perch-codex','perch-folder','toggle-sidebar','wall-terminal']);
+ for(const [id,argv] of [
+   ['perch-claude',['claude','--settings',JSON.stringify({theme:dark?'dark-ansi':'light-ansi'})]],
+   ['perch-codex',['codex','--no-daemon','-c','tui.theme="'+(dark?'nord':'github')+'"']]
+ ]){
+  handlers.get(id)();
+  const [name,args]=events.pop();
+  assert.equal(name,active?'tab.new':'space.new');
+  assert.deepEqual(JSON.parse(JSON.stringify(args)),{...(active?{space:"here"}:{machine:""}),argv});
+ }
+ handlers.get("perch-folder")();
+ if(active)assert.equal(events.pop()[1].name,"perch-finder");
+ assert.equal(events.length,0);
+ assert(!handlers.has("quick"));
+ for(const id of ["wall-terminal"]){
+  presses.get(id)({position:{x:1024,y:842},local_position:{x:14,y:12}},{stop_propagation(){}});
+  handlers.get(id)();
+  const popup=events.pop();
+  assert(popup.at.y+popup.height<830);
+ }
+ handlers.get("toggle-sidebar")();assert.equal(events.pop()[1].id,"sidebar");
+}
+console.log("Launcher: Claude, Codex --no-daemon in light and dark, Finder, upward appearance menu, no project button and sidebar toggle OK.");
+(async()=>{
+ let action;const cx={notify(){},spawn(fn){action=fn(this)}};
+ app.wallpaper(cx,"desk","terminal");await action;
+ assert.equal(wall.desk_wallpaper,"normal");
+ assert.equal(saved["perch.deskImage"].path,root.background.image);
+ assert.deepEqual(out,["test"]);
+ root.background.image="backgrounds/../../outside.png";
+ app.wallpaper(cx,"desk","terminal");await action;
+ assert.equal(saved["perch.deskImage"].path,"mods/perch/lands/vale.png");
+ assert.deepEqual(out,["test"]);
+ app.wallpaper(cx,"desk","clear");await action;
+ assert.equal(wall.wallpaper,"normal");assert.equal(wall.desk_wallpaper,"clear");
+ console.log("Wallpaper copy, independent settings and invalid relative path verified.");
+ const layout=JSON.parse(fs.readFileSync(process.argv[2]+"/layouts/perch.json","utf8"));
+ Object.assign(root,layout);
+ assert.equal(layout.title,"栖木 · Perch");
+ const opts={desktop_glass:layout.options.desktop_glass.default};
+ assert.equal(opts.desktop_glass,"glassOff");
+ const alpha=({glass10:"e6",glass20:"cc",glass30:"b3"})[opts.desktop_glass];
+ if(alpha){
+   assert.equal(layout.window_blur,true);assert.equal(layout.colors.background.slice(-2),alpha);
+ }else assert.equal(layout.window_blur,undefined);
+ assert.deepEqual(layout.options.wallpaper.choices,layout.options.desk_wallpaper.choices);
+ assert.equal(layout.preview,"mods/perch/cover.png");
+ assert.equal(fs.readFileSync(process.argv[2]+"/"+layout.preview).subarray(1,4).toString(),"PNG");
+ for(const amount of [10,20,30]){
+   const patch=layout.options.desktop_glass.set["glass"+amount];
+   assert.equal(patch.root.background,"#00000000");
+   assert.equal(patch.root.terminal_opacity,0);
+   assert.equal(patch.sheet.background,null);
+   assert.equal(patch.body.background,null);
+   assert.equal(patch.main.content.pane.background,null);
+ }
+ assert.equal(layout.options.glass,undefined);
+ assert.equal(layout.options.auto_hide_bar.kind,"switch");
+ assert.equal(layout.options.auto_hide_bar.default,false);
+ assert.deepEqual(layout.options.wallpaper.set.faint.body,{background:"chrome"});
+ assert.equal(layout.options.wallpaper.set.off.root.terminal_opacity,1);
+ assert.equal(layout.options.wallpaper.set.clear.body.background,null);
+ assert.equal(layout.children[0].size.px,34);
+ assert.deepEqual(layout.children[0].children.map(c=>c.id),["perch-nav","tabs"]);
+ assert.deepEqual(layout.children.at(-1).children.map(c=>c.id),["status","perch-tools"]);
+ assert.equal(layout.children[0].children[0].size.px,190);
+ const before=JSON.stringify(root.background);
+ api.theme=()=>({perchPaper:dark?"#24283b":"#f2f2f0"});
+ if(alpha){
+   wall.desktop_glass="glassOff";app.tools();
+   assert.equal(events.pop()[0],"layout.set");assert.equal(root.window_blur,undefined);
+ }
+ for(const value of ["glass10","glass20","glass30","glassOff"]){
+   wall.desktop_glass=value;app.tools();
+   assert.equal(events.pop()[0],"layout.set");
+   if(value==="glassOff"){assert(!root.window_blur);assert(!root.colors);}
+   else{
+     assert(root.window_blur);
+     assert.equal(root.colors.background.slice(-2),({glass10:"e6",glass20:"cc",glass30:"b3"})[value]);
+   }
+   app.tools();assert.equal(events.length,0);
+   if(value==="glass10"){
+     // A competing edit dropped the write. Reconcile on a later render.
+     delete root.window_blur;delete root.colors;
+     app.materialAt=Date.now()-2000;
+     app.tools();assert.equal(events.pop()?.[0],"layout.set");
+     assert.equal(root.colors.background.slice(-2),"e6");
+   }
+   assert.equal(JSON.stringify(root.background),before);
+ }
+ api.props=()=>({wall:"terminal",overlay:"test"});
+ api.scenes=Array.from({length:5},(_,i)=>[i?"land"+i:"vale","land"]);
+ app.wallPicker();
+ for(const value of [true,false]){
+   handlers.get("pick-auto_hide_bar")({},cx);await action;
+   assert.equal(wall.auto_hide_bar,value);
+   assert.equal(wall.wallpaper,"normal");assert.equal(wall.desk_wallpaper,"clear");
+   assert.equal(JSON.stringify(root.background),before);
+ }
+ for(const value of ["glass10","glass20","glass30","glassOff"]){
+   handlers.get("pick-"+value)({},cx);await action;
+   assert.equal(wall.desktop_glass,value);
+   assert.equal(wall.wallpaper,"normal");
+   assert.equal(wall.desk_wallpaper,"clear");
+   assert.equal(JSON.stringify(root.background),before);
+ }
+ for(const mode of ["wall","native","mixed"])assert.equal(handlers.has("pick-"+mode),false);
+ handlers.clear();api.props=()=>({wall:"desk",overlay:"test"});
+ app.wallPicker();
+ assert.equal(handlers.has("pick-auto_hide_bar"),false);
+ assert.equal(handlers.has("pick-glass20"),false);
+ wall.desktop_glass="glass20";wall.wallpaper="off";
+ app.wallpaper(cx,"desk","terminal");await action;
+ assert.equal(wall.desk_wallpaper,"clear");
+ app.wallpaper(cx,"terminal","vale");await action;
+ const [event,change]=events.pop();
+ assert.equal(event,"layout.set");
+ assert.equal(change.layout.background.image,"mods/perch/lands/vale.png");
+ assert.equal(change.layout.options.glass,undefined);
+ assert.equal(wall.wallpaper,"faint");assert.equal(wall.desktop_glass,"glassOff");
+ assert.equal(wall.desk_wallpaper,"clear");
+ handlers.clear();api.props=()=>({wall:"terminal",overlay:"test"});
+ api.scenes[1]=["crown","Windmill"];
+ saved["perch.deskImage"]={path:"mods/perch/lands/crown.png",ratio:2};
+ wall.desktop_glass="glass30";
+ app.wallPicker();
+ handlers.get("copy-desk-wall")({},cx);await action;
+ const [cmd,change2]=events.pop();
+ assert.equal(cmd,"layout.set");
+ assert.equal(change2.layout.background.image,"mods/perch/lands/crown.png");
+ assert.equal(wall.desktop_glass,"glassOff");
+ assert.equal(wall.wallpaper,"clear");
+ assert.equal(wall.desk_wallpaper,"clear");
+ app.wallpaper(cx,"terminal","normal");await action;
+ assert.equal(wall.desk_wallpaper,"clear");
+ assert.equal(wall.wallpaper,"normal");
+ handlers.clear();wall.desk_wallpaper="off";app.wallPicker();
+ assert(!handlers.has("copy-desk-wall"));
+ console.log("Full-window wallpaper, top bar, two-way image copy and independent inbox brightness verified.");
+ const deskSource=fs.readFileSync(process.argv[2]+"/mods/perch/desk.js","utf8");
+ const {codexArgs,claudeArgs}=vm.runInContext("({codexArgs,claudeArgs})",api);
+ const requests=[];
+ const deskApi={...api,codexArgs,claudeArgs,Input:{new:item},exec:async(...args)=>{requests.push(args);return {code:0}}};
+ const Desk=vm.runInNewContext(deskSource.replace(/^import .*;$/gm,"").replace(/^export /gm,"")+"\nDesk",deskApi);
+ const key="12345678-1234-1234-1234-123456789abc";
+ const desk=Object.assign(Object.create(Desk.prototype),{key,page:"history",local:{},edit:{}});
+ const url="https://mp.weixin.qq.com/s/AbcdeF01GHIJk_lmn-2345";
+ const entries=[url,url+"?secret=1",url.replace(".com/",".com.invalid/"),"[hidden]"];
+ handlers.clear();
+ desk.timeline({timeline:entries.map(ref=>({prompt:"/note-flow "+ref}))});
+ assert.equal(requests.length,0);
+ assert.deepEqual([...handlers.keys()].filter(k=>k.startsWith("article-")),["article-0"]);
+ handlers.get("article-0")({},cx);await action;
+ assert.equal(requests[0][0],"/usr/bin/open");assert.deepEqual(Array.from(requests[0][1]),[url]);
+ deskApi.exec=async()=>{throw Error("test timeout")};
+ handlers.get("article-0")({},cx);await action;assert.equal(out.pop().level,"error");
+ handlers.clear();
+ const ref={key,timeline:[{prompt:"Read notes",files:["note.md","missing.txt"],links:{"note.md":"ref"}}]};
+ const opened=[];
+ deskApi.exec=async(binary,args)=>{
+   if(binary==="/usr/bin/python3"){
+     assert.deepEqual(JSON.parse(args.at(-1)),{mode:"reference",id:key,handle:"ref"});
+     return {code:0,stdout:JSON.stringify({path:"/tmp/Note 1.md"})};
+   }
+   opened.push([binary,...args]);return {code:0};
+ };
+ desk.timeline(ref);
+ assert.equal(opened.length,0);assert(!handlers.has("document-0-1"));
+ handlers.get("document-0-0")({},cx);await action;
+ assert.deepEqual(opened,[["/usr/bin/open","-t","/tmp/Note 1.md"]]);
+ deskApi.exec=async()=>({code:0,stdout:'{"path":null}'});
+ handlers.get("document-0-0")({},cx);await action;assert.equal(out.pop().level,"warning");
+ labels.length=0;handlers.clear();desk.taskPanel([]);
+ assert(handlers.has("add"));assert(!labels.includes("0 / 0"));assert(!labels.includes("计划与待办"));
+ desk.local[key]={notes:[{text:"local",done:false}]};
+ desk.taskPanel(desk.tasks({tasks:[{id:"first",status:"completed",text:"agent"}]}));
+ assert(labels.includes("1 / 2")&&labels.includes("计划与待办")&&labels.includes("local")&&labels.includes("agent"));
+ for(dark of [true,false]){
+   desk.confirm=null;desk.headline({key,resume:"/local",provider:"codex",title:"sample"});
+   const resume=handlers.get("resume");
+   resume({},cx);assert.equal(events.length,0);resume({},cx);
+   const [command,opts]=events.pop();
+   assert.equal(command,"space.new");
+   assert.deepEqual(Array.from(opts.argv),[...codexArgs(),"resume",key]);
+   desk.confirm=null;desk.headline({key,resume:"/local",provider:"claude",title:"sample"});
+   const again=handlers.get("resume");
+   again({},cx);assert.equal(events.length,0);again({},cx);
+   assert.deepEqual(Array.from(events.pop()[1].argv),[...claudeArgs(),"--resume",key]);
+ }
+ console.log("Inbox: safe explicit article open, failure notification, empty and populated plans, both agents and both resume palettes OK.");
+})().catch(e=>{console.error(e);process.exitCode=1});

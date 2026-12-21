@@ -1,0 +1,43 @@
+// Invoke only the native tiling shortcuts in the Herdr instance that launched us.
+ObjC.import("Cocoa");
+ObjC.import("ApplicationServices");
+ObjC.bindFunction("getppid", ["int", []]);
+
+function attr(element, name) {
+  const ref = Ref();
+  if ($.AXUIElementCopyAttributeValue(element, $(name), ref) !== 0) return null;
+  return ObjC.castRefToObject(ref[0]);
+}
+function children(element) {
+  const list = attr(element, "AXChildren");
+  return list ? list.js : [];
+}
+function run(args) {
+  const key = args[0] === "center" ? "C" : args[0] === "fill" ? "F" : null;
+  const pid = $.getppid();
+  const owner = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+  const active = () => $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier === pid;
+  if (!key || !owner || !active()) return "inactive";
+  const name = owner.executableURL.lastPathComponent.js;
+  if (name !== "herdr-app" && !(name === "Herdr" && owner.bundleIdentifier.js === "dev.herdr.app")) return "inactive";
+  if (!$.AXIsProcessTrusted()) return "permission";
+  const app = $.AXUIElementCreateApplication(pid);
+  const bar = attr(app, "AXMenuBar");
+  if (!bar) return "unavailable";
+  for (const menu of children(bar)) {
+    const name = attr(menu, "AXTitle");
+    if (!name || !["Window","窗口","視窗"].includes(name.js)) continue;
+    const section = children(menu)[0];
+    if (!section) break;
+    for (const item of children(section)) {
+      const ch = attr(item, "AXMenuItemCmdChar");
+      if (!ch || ch.js.toUpperCase() !== key) continue;
+      const flags = attr(item, "AXMenuItemCmdModifiers");
+      // The AX mask for Control + Fn without Command.
+      if (!flags || flags.js !== (4 | 16 | 8)) continue;
+      if (!active()) return "inactive";
+      return $.AXUIElementPerformAction(item, $("AXPress")) === 0 ? "ok" : "unavailable";
+    }
+  }
+  return "unavailable";
+}

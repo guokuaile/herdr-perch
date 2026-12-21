@@ -1,0 +1,6 @@
+{
+  "layout:perch": {
+    "ctrl-fn-f": "perch.fill",
+    "ctrl-fn-c": "perch.center"
+  }
+}
