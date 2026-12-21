@@ -2,9 +2,10 @@ const vm=require("vm"),fs=require("fs"),assert=require("node:assert/strict");
 const source=fs.readFileSync(process.argv[2]+"/mods/perch/launch.js","utf8");
 const events=[],handlers=new Map(),presses=new Map(),out=[],wall={wallpaper:"normal",desk_wallpaper:"off"};
 const saved={layout:"perch"},root={background:{image:"mods/perch/lands/vale.png"}};
-const labels=[];
+const labels=[],fills=new WeakMap();
 function item(){let id; const v=new Proxy({}, {get(_,k){return function(...args){
  if(k==="child"&&typeof args[0]==="string")labels.push(args[0]);
+ if(k==="bg") fills.set(v,args[0]);
  if(k==="id") id=args[0];
  if(k==="on_click"&&id) handlers.set(id,args[0]);
  if(k==="on_mouse_down"&&id) presses.set(id,args[1]);
@@ -74,8 +75,14 @@ console.log("Launcher: Claude, Codex --no-daemon in light and dark, Finder, upwa
  assert.equal(fs.readFileSync(process.argv[2]+"/"+layout.preview).subarray(1,4).toString(),"PNG");
  for(const amount of [10,20,30]){
    const patch=layout.options.desktop_glass.set["glass"+amount];
-   assert.equal(patch.root.background,"#00000000");
+   assert.equal(patch.root.background,"perchGlass"+amount);
+   for(const name of Object.values(layout.theme)){
+     const c=JSON.parse(fs.readFileSync(process.argv[2]+"/themes/"+name+".json","utf8")).colors;
+     assert.equal(c[patch.root.background],c.perchPaper+({10:"e6",20:"cc",30:"b3"})[amount]);
+   }
    assert.equal(patch.root.terminal_opacity,0);
+   assert.equal(patch["title-strip"].background,null,"The strip must share the window's glass");
+   assert.equal(patch.bottom.background,null,"The footer must share the window's glass");
    assert.equal(patch.sheet.background,null);
    assert.equal(patch.body.background,null);
    assert.equal(patch.main.content.pane.background,null);
@@ -91,18 +98,21 @@ console.log("Launcher: Claude, Codex --no-daemon in light and dark, Finder, upwa
  assert.deepEqual(layout.children.at(-1).children.map(c=>c.id),["status","perch-tools"]);
  assert.equal(layout.children[0].children[0].size.px,190);
  const before=JSON.stringify(root.background);
- api.theme=()=>({perchPaper:dark?"#24283b":"#f2f2f0"});
+ api.theme=()=>({chrome:"#161a2abd",perchPaper:dark?"#24283b":"#f2f2f0"});
  if(alpha){
    wall.desktop_glass="glassOff";app.tools();
    assert.equal(events.pop()[0],"layout.set");assert.equal(root.window_blur,undefined);
  }
  for(const value of ["glass10","glass20","glass30","glassOff"]){
-   wall.desktop_glass=value;app.tools();
-   assert.equal(events.pop()[0],"layout.set");
+   wall.desktop_glass=value;
+   assert.equal(fills.get(app.tools()),value==="glassOff"?"#161a2abd":"#00000000");
+   // The native root handles changes in opacity. OSC 11 only changes with appearance.
+   if(value==="glass10"||value==="glassOff")assert.equal(events.pop()[0],"layout.set");
+   else assert.equal(events.length,0);
    if(value==="glassOff"){assert(!root.window_blur);assert(!root.colors);}
    else{
      assert(root.window_blur);
-     assert.equal(root.colors.background.slice(-2),({glass10:"e6",glass20:"cc",glass30:"b3"})[value]);
+     assert.equal(root.colors.background,dark?"#0e356600":"#e3e0d900");
    }
    app.tools();assert.equal(events.length,0);
    if(value==="glass10"){
@@ -110,7 +120,13 @@ console.log("Launcher: Claude, Codex --no-daemon in light and dark, Finder, upwa
      delete root.window_blur;delete root.colors;
      app.materialAt=Date.now()-2000;
      app.tools();assert.equal(events.pop()?.[0],"layout.set");
-     assert.equal(root.colors.background.slice(-2),"e6");
+     assert.equal(root.colors.background,dark?"#0e356600":"#e3e0d900");
+   }
+   if(value==="glass20"){
+     dark=!dark;app.tools();assert.equal(events.pop()[0],"layout.set");
+     assert.equal(root.colors.background,dark?"#0e356600":"#e3e0d900");
+     dark=!dark;app.tools();assert.equal(events.pop()[0],"layout.set");
+     assert.equal(root.colors.background,dark?"#0e356600":"#e3e0d900");
    }
    assert.equal(JSON.stringify(root.background),before);
  }

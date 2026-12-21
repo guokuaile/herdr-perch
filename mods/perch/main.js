@@ -1,6 +1,6 @@
 import {div,image,svg} from "gpui-kit";
 import {h_flex,v_flex,Input,InputState} from "gpui-base";
-import {agents,focused,checking,props,theme,window,settings,home,panes,layout,run,nextCommand,appHome,exec,notify,openOverlay,closeOverlay,shared,setShared} from "herdr";
+import {agents,focused,checking,props,theme,window,settings,home,panes,layout,layoutOptions,run,nextCommand,appHome,exec,notify,openOverlay,closeOverlay,shared,setShared} from "herdr";
 import {Launcher} from "./launch.js";
 import {Desk} from "./desk.js";
 import {crew,jump} from "./crew.js";
@@ -278,8 +278,9 @@ export default class Perch extends Launcher {
     const t=theme(),n=all.filter(a=>a.status==="blocked").length;
     const gap=window()?.platform==="macos"&&!window()?.fullscreen?Math.ceil(83/(settings().zoom||1)):10;
     const terminal=show==="terminal";
-    const selected=terminal?(t.perchPaper||t.background):t.raised;
-    const r=row(0).h(34).w_full().flex_none().bg(terminal?(t.chrome?.slice(0,7)||t.background):t.background)
+    const glass=terminal&&/^glass(10|20|30)$/.test(layoutOptions().desktop_glass);
+    const selected=glass?(t.perchGlassActive || t.selected):terminal?(t.perchPaper||t.background):t.raised;
+    const r=row(0).h(34).w_full().flex_none().bg(glass?"#00000000":terminal?(t.chrome?.slice(0,7)||t.background):t.background)
       .when(!terminal,el=>el.border_b(1).border_color(t.border));
     const inset=gap>10?gap+2:14;
     const nav=row(2).w(Math.max(190,inset+57)).h_full().flex_none().pl(inset);

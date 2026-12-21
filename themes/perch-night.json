@@ -38,6 +38,10 @@
     "working": "#e0af68",
     "done": "#9ece6a",
     "foreground": "#c0caf5",
-    "perchPaper": "#24283b"
+    "perchPaper": "#24283b",
+    "perchGlass10": "#24283be6",
+    "perchGlass20": "#24283bcc",
+    "perchGlass30": "#24283bb3",
+    "perchGlassActive": "#8cb2f726"
   }
 }

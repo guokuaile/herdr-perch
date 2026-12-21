@@ -28,9 +28,11 @@ const rows=[agent,other,shell];
 const focus={agent:'t1',pane:'p2'};
 const handlers=new Map(), pics=[];
 let saved, overlay, remaining, writes=0, deckWrites=0;
+const fills=new WeakMap();
 function element(){
   let id;
   const view=new Proxy({}, {get(_,key){return (...args)=>{
+    if(key==='bg') fills.set(view,args[0]);
     if(key==='id') id=args[0];
     if(key==='on_click') handlers.set(id,args[0]);
     if(key==='when' && args[0]) args[1](view);
@@ -193,13 +195,15 @@ const bottom=tree.children.find(v=>v.id==='bottom');
 const footer=bottom.children.find(v=>v.id==='status');
 assert.equal(bottom.size.px,30);assert.equal(footer.content.mod,'perch-tabs');assert(footer.content.props.footer);
 const invoked=[];
-const Footer=vm.runInNewContext(mod('perch-tabs')+'\nTabs',{...host,props:()=>footer.content.props,
+let glass="glassOff";
+const Footer=vm.runInNewContext(mod('perch-tabs')+'\nTabs',{...host,props:()=>footer.content.props,layoutOptions:()=>({desktop_glass:glass}),theme:()=>({chrome:"#161a2abd"}),
   spaces:()=>[{id:'s',active:true,machine:null}],agents:()=>rows,settings:()=>({zoom:1}),
   localStorage:{getItem:()=>null,setItem(){}},shared:()=>null,
   updates:()=>({app:{ready:true}}),run:(cmd,args)=>invoked.push([cmd,args?.name??args?.child??args?.id])});
-for(const px of [948,256]){
+for(glass of ["glass10","glass20","glass30","glassOff"])for(const px of [948,256]){
   handlers.clear();pics.length=0;
-  const ui=new Footer();ui.init();ui.width=px;ui.render();
+  const ui=new Footer();ui.init();ui.width=px;
+  assert.equal(fills.get(ui.render()),glass==="glassOff"?"#161a2abd":"#00000000");
   assert.deepEqual(pics.slice(0,2),['mods/workspace-chrome/settings.svg','mods/workspace-chrome/server.svg']);
   handlers.get('settings')();handlers.get('machine')();
   assert.deepEqual(invoked.splice(0),[['app.settings',undefined],['mod.open','machine-add']]);

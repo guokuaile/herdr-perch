@@ -28,7 +28,7 @@
     "surface": "#e8e8e4",
     "hover": "#e3e4e0",
     "raised": "#e0e2df",
-    "selected": "#d7dfeb",
+    "selected": "#dfdcd6",
     "workspaceFill": "#ffffffeb",
     "workspaceStroke": "#252c391e",
     "muted": "#62625e",
@@ -38,6 +38,10 @@
     "working": "#926615",
     "done": "#49703f",
     "foreground": "#333331",
-    "perchPaper": "#f2f2f0"
+    "perchPaper": "#f2f2f0",
+    "perchGlass10": "#f2f2f0e6",
+    "perchGlass20": "#f2f2f0cc",
+    "perchGlass30": "#f2f2f0b3",
+    "perchGlassActive": "#625b4d1c"
   }
 }

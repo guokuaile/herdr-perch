@@ -6,13 +6,16 @@ function element(){let id;const view=new Proxy({}, {get(_,key){return (...args)=
  assert.ok(!used.has(view),'attempted '+String(key)+' after child was attached');
  if(key==='child' && args[0] && typeof args[0]==='object')used.add(args[0]);
  if(key==='id'){id=args[0];order.push(id)}
+ if(key==='bg')colors.push(args[0]);
  if(key==='on_click'&&id)handlers.set(id,args[0]);
  if(key==='on_mouse_up'&&id)handlers.set(id+'-up',args[1]);
  if(key==='on_window_mouse_move')handlers.set('edge',args[0]);
  if(key==='when'&&args[0])args[1](view);
  return view;
 }}});return view;}
-const api={agents:()=>[],Launcher:class{},h_flex:element,div:element,svg:element,v_flex:element,image:element,window:()=>({platform:'macos'}),settings:()=>({zoom:.9}),theme:()=>({}),scenes:[],openOverlay:spec=>events.push(spec),closeOverlay:id=>events.push(id),freeze:()=>{},panes:()=>[{pane:'p1',program:{shell:true,name:'zsh'},cwd:'/Users/test/example',focused:true}],run:(...args)=>events.push(args),home:()=>'/Users/test'};
+const colors=[];
+let glass="glassOff";
+const api={layoutOptions:()=>({desktop_glass:glass}),agents:()=>[],Launcher:class{},h_flex:element,div:element,svg:element,v_flex:element,image:element,window:()=>({platform:'macos'}),settings:()=>({zoom:.9}),theme:()=>({}),scenes:[],openOverlay:spec=>events.push(spec),closeOverlay:id=>events.push(id),freeze:()=>{},panes:()=>[{pane:'p1',program:{shell:true,name:'zsh'},cwd:'/Users/test/example',focused:true}],run:(...args)=>events.push(args),home:()=>'/Users/test'};
 const Perch=vm.runInNewContext(source.replace(/^import .*;$/gm,'').replace('export default class Perch','class Perch')+'\nPerch',api);
 const a=new Perch(),cx={notify(){},stop_propagation(){}};
 a.nav(1280,[],'terminal');
@@ -38,7 +41,7 @@ const running={platform:'macos',active:true,fullscreen:false,titlebar:'none'};
 let zoom=1,option=false,props={},timer=null;
 const overlays=[],closed=[],changes=[];
 const host={...api,View:class{},ScrollHandle:{new:()=>({scroll_to_item(){}})},localStorage:{getItem:()=>null,setItem(){}},
- props:()=>props,settings:()=>({zoom}),layoutOptions:()=>({auto_hide_bar:option}),layout:()=>tree,shared:()=>null,window:()=>running,
+ props:()=>props,settings:()=>({zoom}),layoutOptions:()=>({auto_hide_bar:option,desktop_glass:glass}),layout:()=>tree,shared:()=>null,window:()=>running,
  spaces:()=>[{active:true,id:"repo",tabs:[{id:'one',name:'one',active:true},{id:'two',name:'two'}]}],
  run:(cmd,arg)=>{
   changes.push([cmd,arg.id]);
@@ -107,3 +110,21 @@ assert.equal(runMenu('Herdr','dev.herdr.app',17,false),'permission');
 assert.equal(runMenu('herdr-app','',17,false),'permission');
 assert.equal(runMenu('Herdr','dev.herdr.app',17,true),'unavailable');
 console.log('Navigation size, 12 localized names, scoped Fn shortcuts, parent process and focus guards checked.');
+
+const paletteFiles=JSON.parse(fs.readFileSync(process.argv[2]+"/layouts/perch.json","utf8")).theme;
+for(const [mode,file] of Object.entries(paletteFiles)){
+ const palette=JSON.parse(fs.readFileSync(process.argv[2]+"/themes/"+file+".json","utf8")).colors;
+ api.theme=host.theme=()=>palette;
+ const tint=mode==="dark"?palette.accent+"26":"#625b4d1c";
+ for(glass of ["glass10","glass20","glass30","glassOff"]){
+  const chrome=glass==="glassOff"?palette.chrome.slice(0,7):"#00000000";
+  const active=glass==="glassOff"?palette.perchPaper:tint;
+  for(const draw of [()=>a.nav(1280,[],"terminal"),render]){
+    colors.length=0;draw();
+    assert(colors.includes(chrome),glass+" bar "+colors);
+    assert(colors.includes(active),glass+" selection "+colors);
+    if(glass!=="glassOff")assert(!colors.includes(palette.chrome.slice(0,7))&&!colors.includes(palette.perchPaper));
+  }
+ }
+}
+console.log("Top strip, navigation, active tab tint and solid restore checked");

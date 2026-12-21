@@ -286,23 +286,22 @@ export class Launcher extends View {
 
   tools() {
     const t = theme();
-    // Herdr 0.1.21 paints the terminal twice over the theme background. Use a single
-    // translucent base coat. Native option sets cannot set window_blur or colors.
+    // Paint the desktop once, on the root. The transparent terminal color supplies
+    // OSC 11 to clients like Codex that derive opaque message fills from its RGB.
     const choice=layoutOptions().desktop_glass;
-    const alpha=({glass10:"e6",glass20:"cc",glass30:"b3"})[choice];
-    const base=t.perchPaper;
-    const key=alpha?base+alpha:"off";
+    const glass=/^glass(10|20|30)$/.test(choice);
+    const key=glass?(settings().dark?"#0e356600":"#e3e0d900"):"off";
     // A layout write can lose a concurrent edit. Check the saved value again after the echo settles.
-    if(choice && !checking() && shared("layout")==="perch" && base &&
+    if(choice && !checking() && shared("layout")==="perch" &&
        (this.material!==key || Date.now()-this.materialAt>=1000)){
       this.material=key;
       this.materialAt=Date.now();
       const tree=layout();
-      if(alpha && (!tree.window_blur || tree.colors?.background!==key)){
+      if(glass && (!tree.window_blur || tree.colors?.background!==key)){
         tree.window_blur=true;
         tree.colors={...tree.colors,background:key};
         run("layout.set",{layout:tree});
-      }else if(!alpha && tree.window_blur){
+      }else if(!glass && tree.window_blur){
         delete tree.window_blur;
         if(tree.colors){
           delete tree.colors.background;
@@ -323,7 +322,7 @@ export class Launcher extends View {
       .on_click(() => start(argv))
       .child(key === "codex" ? image("icons/codex.svg").size(14) : svg("icons/claude.svg").size(14).text_color("#ef9169"))
       .child(div().text_size(11.8).font_medium().child(name));
-    return h_flex().size_full().items_center().justify_end().pr(6).gap(1).bg(t.chrome).border_t(1).border_color(t.border)
+    return h_flex().size_full().items_center().justify_end().pr(6).gap(1).bg(glass?"#00000000":t.chrome).border_t(1).border_color(t.border)
       .child(divider()).child(agent("claude", "Claude", claudeArgs()))
       .child(agent("codex", "Codex", codexArgs()))
       .child(divider()).child(finder)

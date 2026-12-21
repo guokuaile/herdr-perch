@@ -11,6 +11,7 @@ A compact Herdr terminal with a session inbox and a living desktop. Each session
 - The center is a native terminal tree. Use 12 pt regular text, 600 weight for bold, the host's terminal typeface, 10 px horizontal padding, zero vertical padding and fine theme-colored dividers. Give split panes compact 24 px headers. Reserve an optional 382 px right stack for Files, Changes and Review.
 - The 30 px footer contains settings, machine controls, the current machine, session counts and panel buttons. Group Claude, Codex, Finder, appearance and the sidebar toggle on the right.
 - Use `perch-night` on dark systems and `perch-day` on light ones. Base paper is `#24283b` or `#f2f2f0`. Pick a faint Lantern Walk wallpaper for the preview. The initial terminal uses a solid background. The inbox has its own wallpaper choice.
+- For desktop blur, paint the root once with the theme's glass color. Let both footer sections, the navigation strip, tabs and terminal inherit it. Only the active controls get a light tint. The terminal's transparent background reports a warm gray in light mode and a muted blue in dark mode for OSC 11 queries, so clients such as Codex can distinguish the input area. Restore the normal terminal palette when blur is off.
 - Inbox is a full-window overlay with a searchable list, a center timeline or live-session shortcut, and an inspector for metrics, plans, local tasks and account usage. Activity fills the same window with a scene or a searchable collection and a motion inspector.
 
 ## How it behaves

@@ -82,7 +82,7 @@
     "desktop_glass": {
       "kind": "choice",
       "label": "桌面毛玻璃",
-      "description": "侧栏与终端一起显示模糊桌面。关闭后恢复原背景。",
+      "description": "顶栏、侧栏、终端和底栏一起显示模糊桌面。关闭后恢复原背景。",
       "default": "glassOff",
       "choices": [
         {
@@ -106,10 +106,13 @@
         "glass10": {
           "root": {
             "terminal_opacity": 0,
-            "background": "#00000000"
+            "background": "perchGlass10"
+          },
+          "title-strip": {
+            "background": null
           },
           "bottom": {
-            "background": "background"
+            "background": null
           },
           "body": {
             "background": null
@@ -131,10 +134,13 @@
         "glass20": {
           "root": {
             "terminal_opacity": 0,
-            "background": "#00000000"
+            "background": "perchGlass20"
+          },
+          "title-strip": {
+            "background": null
           },
           "bottom": {
-            "background": "background"
+            "background": null
           },
           "body": {
             "background": null
@@ -156,10 +162,13 @@
         "glass30": {
           "root": {
             "terminal_opacity": 0,
-            "background": "#00000000"
+            "background": "perchGlass30"
+          },
+          "title-strip": {
+            "background": null
           },
           "bottom": {
-            "background": "background"
+            "background": null
           },
           "body": {
             "background": null

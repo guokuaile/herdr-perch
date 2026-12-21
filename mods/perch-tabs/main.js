@@ -120,7 +120,7 @@ export default class Tabs extends View {
     }
   }
 
-  footer(t, space) {
+  footer(t, space, glass) {
     const stop = (_e, cx) => cx.stop_propagation();
     const root = layout();
     const panel = find(root, "panel"), body = find(root, "panel-body");
@@ -161,7 +161,7 @@ export default class Tabs extends View {
     const info = (icon, label) => h_flex().gap(5).items_center().min_w(0).tooltip(label)
       .child(svg("mods/workspace-chrome/" + icon + ".svg").size(13).flex_none())
       .child(div().min_w(0).truncate().child(label));
-    return h_flex().size_full().items_center().bg(t.chrome).border_t(1).border_color(t.border)
+    return h_flex().size_full().items_center().bg(glass ? "#00000000" : t.chrome).border_t(1).border_color(t.border)
       .px(7).gap(2).text_size(11.8).text_color(t.muted).overflow_hidden()
       .on_size_change(({ width }, cx) => { if (this.width !== width) { this.width = width; cx.notify(); } })
       .child(button("settings", "settings", "Settings", () => run("app.settings"))
@@ -182,7 +182,8 @@ export default class Tabs extends View {
   render() {
     const t = theme();
     const space = spaces().find(p => p.active);
-    if (props()?.footer) return this.footer(t, space);
+    const glass = /^glass(10|20|30)$/.test(layoutOptions().desktop_glass);
+    if (props()?.footer) return this.footer(t, space, glass);
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
@@ -194,8 +195,8 @@ export default class Tabs extends View {
     const stop = (_e, cx) => cx.stop_propagation();
     const button = (id, label, action) => div().id(id).size(26).mb(1).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(action).child(label);
-    const bar = t.chrome?.slice(0, 7) || t.background;
-    const paper = t.perchPaper || t.background;
+    const bar = glass ? "#00000000" : t.chrome?.slice(0, 7) || t.background;
+    const paper = glass ? (t.perchGlassActive || t.selected) : t.perchPaper || t.background;
     const foot = side => svg("mods/sheet-tabs/foot-" + side + ".svg").size(7).absolute().bottom(0).text_color(paper);
     const item = (c, i) => {
       const lead = panes().find(p => p.tab === c.id && p.program?.agent) ?? panes().find(p => p.tab === c.id);
