@@ -105,7 +105,10 @@ class TestReader(unittest.TestCase):
         local = folder / "readme.md"
         local.touch()
         self.assertIsNone(desk.document(str(local), local.anchor, self.home))
+        self.assertTrue(desk.owned(local), "A new file should match the process user or token's default owner")
         self.assertEqual(desk.document("readme.md", str(folder), self.home), str(local.resolve()))
+        with patch.object(desk, "owned", return_value=False):
+            self.assertIsNone(desk.document("readme.md", str(folder), self.home))
         if os.name == "nt":
             self.assertIsNone(desk.document(r"\\server\share\file.md", str(folder), self.home))
             self.assertIsNone(desk.document("readme.md:stream.md", str(folder), self.home))
@@ -216,13 +219,19 @@ class TestReader(unittest.TestCase):
             return json.dumps(dict(type="response_item", payload=dict(type="message",role=role,content=value)))+"\n"
         first, last = msg("user","long request"),msg("assistant","long answer")
         filler = json.dumps(dict(type="response_item", payload=dict(type="function_call_output",output="x"*524288)))+"\n"
-        with self.log.open("w") as fp:
+        for newline in (b"\n", b"\r\n"):
+            tail = last.rstrip("\n").encode() + newline
+            self.log.write_bytes(first.rstrip("\n").encode() + newline + tail)
+            self.assertEqual(list(transcript._read(self.log, len(tail))), [json.loads(last)])
+            self.assertEqual(list(transcript._read(self.log, len(tail)-1)), [])
+        with self.log.open("w", encoding="utf8") as fp:
             fp.write(first)
             for _ in range(64):
                 fp.write(filler)
             fp.write(last)
-        self.assertEqual(list(transcript._read(self.log, len(last))), [json.loads(last)])
-        self.assertEqual(list(transcript._read(self.log, len(last)-1)), [])
+        size = len(last.replace("\n", os.linesep).encode())
+        self.assertEqual(list(transcript._read(self.log, size)), [json.loads(last)])
+        self.assertEqual(list(transcript._read(self.log, size-1)), [])
         result = transcript.parse(self.log,"codex",SID)
         self.assertEqual([(x["prompt"],x["reply"]) for x in result["timeline"]],[("long request","long answer")])
 

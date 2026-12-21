@@ -40,12 +40,18 @@ def owned(file):
     try:
         if not adv.OpenProcessToken(ct.c_void_p(-1), 8, ct.byref(token)):
             return False
-        needed = ct.c_ulong()
-        adv.GetTokenInformation(token, 1, None, 0, ct.byref(needed))
-        info = ct.create_string_buffer(needed.value)
-        if not adv.GetTokenInformation(token, 1, info, len(info), ct.byref(needed)):
-            return False
-        return bool(adv.EqualSid(owner, ct.c_void_p.from_buffer(info)))
+        # Elevated Windows users may create files under TokenOwner rather than TokenUser.
+        for kind in (1, 4):
+            needed = ct.c_ulong()
+            adv.GetTokenInformation(token, kind, None, 0, ct.byref(needed))
+            if not needed.value:
+                return False
+            info = ct.create_string_buffer(needed.value)
+            if not adv.GetTokenInformation(token, kind, info, len(info), ct.byref(needed)):
+                return False
+            if adv.EqualSid(owner, ct.c_void_p.from_buffer(info)):
+                return True
+        return False
     finally:
         if token.value:
             kernel.CloseHandle(token)
