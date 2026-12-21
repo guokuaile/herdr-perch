@@ -231,7 +231,8 @@ export default class Perch extends Launcher {
   splitHeader(pane){
     const p=panes().find(item=>item.pane===pane);
     if(!p)return div();
-    const t=theme(),program=p.program,dir=p.cwd||"",base=home();
+    const cleanPath=s=>s.replace(/^([a-z]:[\\/].*)$/i, win=>win.replace(/\\/g,"/"));
+    const t=theme(),program=p.program,dir=cleanPath(p.cwd||""),base=cleanPath(home());
     const folder=dir===base?"~":dir.startsWith(base+"/")?"~"+dir.slice(base.length):dir;
     const name=p.name||(!program?.shell&&p.title!==p.terminal&&p.title!==program?.name?p.title:"");
     const path=folder.length>34?"…/"+folder.split("/").slice(-2).join("/"):folder;

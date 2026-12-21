@@ -1,4 +1,5 @@
 """Coverage for the local Perch history reader. Only use synthetic records."""
+from contextlib import closing
 import datetime
 import json
 import os
@@ -7,12 +8,14 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import sqlite3
 
 sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve() / "mods/perch"))
 import desk
 import quota
 import transcript
+import wallpaper
 
 SID = "12345678-1234-1234-1234-123456789abc"
 NOW = 1797746400000
@@ -66,6 +69,47 @@ class TestReader(unittest.TestCase):
         self.assertIsNone(desk.reference(self.record,self.home,handle))
 
 
+    def test_editor_launch_failures(self):
+        req = {"mode":"open","id":SID,"handle":"test"}
+        with patch.object(desk, "reference", return_value="sample.md"), \
+             patch("shutil.which", return_value="editor"), patch("subprocess.Popen") as launch:
+            launch.return_value.wait.return_value = 1
+            self.assertTrue(desk.snapshot(req, self.home).get("error"))
+
+    def test_local_backgrounds(self):
+        target = self.home / "profile/backgrounds"
+        file = self.home / "夏 夜 & moon.png"
+        source = next((Path(wallpaper.__file__).parent / "lands").glob("*.png"))
+        file.write_bytes(source.read_bytes())
+        result = wallpaper.import_image(file, target)
+        installed = target.parent / result["path"]
+        self.assertGreater(result["ratio"], 0)
+        self.assertEqual(file.read_bytes(), installed.read_bytes())
+        self.assertEqual(wallpaper.import_image(installed, target), result)
+        for invalid in (b"", b"not-an-image", b"\xff\xd8\xff\xd9", file.read_bytes()[:-9]):
+            file.write_bytes(invalid)
+            with self.assertRaises(ValueError):
+                wallpaper.import_image(file, target)
+        self.assertEqual(list(target.iterdir()), [installed])
+
+    def test_cross_platform_sanitization(self):
+        self.assertNotIn("private", transcript.clean(r"check C:\Users\private\demo.txt"))
+        self.assertNotIn("private", transcript.clean(r"check \\server\share\private\note.md"))
+        folder = self.home / "repo"
+        folder.mkdir()
+        for name in (".ssh/notes.md", ".env.local/config.json", ".git/info.txt"):
+            f = folder / name
+            f.parent.mkdir()
+            f.touch()
+            self.assertIsNone(desk.document(str(f), str(folder), self.home))
+        local = folder / "readme.md"
+        local.touch()
+        self.assertIsNone(desk.document(str(local), local.anchor, self.home))
+        self.assertEqual(desk.document("readme.md", str(folder), self.home), str(local.resolve()))
+        if os.name == "nt":
+            self.assertIsNone(desk.document(r"\\server\share\file.md", str(folder), self.home))
+            self.assertIsNone(desk.document("readme.md:stream.md", str(folder), self.home))
+
     def test_cli_indices_and_project_boundaries(self):
         folder = self.home / "Projects" / "Example"
         folder.mkdir(parents=True)
@@ -82,7 +126,7 @@ class TestReader(unittest.TestCase):
         path.write_text(json.dumps(dict(type="session_meta", payload=dict(id=other)))+"\n"+"".join(
             json.dumps(dict(type="response_item", payload=dict(type="message", role=r, content=m)))+"\n"
             for r,m in [("user", "question"), ("assistant", "answer")]))
-        with sqlite3.connect(self.home/".codex/state_5.sqlite") as conn:
+        with closing(sqlite3.connect(self.home/".codex/state_5.sqlite")) as conn, conn:
             conn.execute("CREATE TABLE threads(id,rollout_path,updated_at,cwd,title,model,source,has_user_event,archived)")
             conn.execute("INSERT INTO threads VALUES(?,?,?,?,?,?,'cli',1,0)", (other,str(path),41,str(folder),"question","demo"))
         conn.close()

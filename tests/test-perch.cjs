@@ -1,8 +1,8 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),cp=require('node:child_process');
 const root=process.argv[2];
 const read=file=>fs.readFileSync(root+'/mods/'+file+'.js','utf8').replace(/^import .*;$/gm,'').replace(/^export (default )?/gm,'');
-const shell={View:class{},exec:async (f,args,options)=>{const v=cp.spawnSync(f,args,{...options,encoding:"utf8"}); if(v.error)throw v.error;return {code:v.status,stdout:v.stdout,stderr:v.stderr}},
-readTextFile:async p=>fs.existsSync(p)?fs.readFileSync(p,"utf8"):null};
+const shell={window:()=>({platform:process.platform==="win32"?"windows":"linux"}),settings:()=>({}),View:class{},exec:async (f,args,options)=>{const v=cp.spawnSync(f,args,{...options,encoding:"utf8"}); if(v.error)throw v.error;return {code:v.status,stdout:v.stdout,stderr:v.stderr}},
+readTextFile:async p=>{if(!fs.existsSync(p))return null;if(fs.statSync(p).size>1048576)throw Error("Text file exceeds 1 MiB");return fs.readFileSync(p,"utf8")}};
 const local=new Map();
 const api={...shell,props:()=>({}),checking:()=>false,window:()=>({visible:true}),localStorage:{getItem:k=>local.get(k),setItem:(k,v)=>local.set(k,v),removeItem:k=>local.delete(k)}};
 const {Agents,question}=vm.runInNewContext(read('perch-agents/main')+'\n;({Agents,question})',api);
@@ -26,7 +26,32 @@ assert.equal(question(" Do you want to proceed?\n❯ 1. Yes, proceed (y)\n2. No 
 console.log('agents: done → viewed → reopened, focus completion, question extraction, redaction OK');
 const {projectCommands,projectHere}=vm.runInNewContext(read("perch/launch")+'\n;({projectCommands,projectHere})',{...shell,spaces:()=>[{id:"s",active:true,machine:"remote"}],focused:()=>({cwd:"/tmp/sample"})});
 assert.equal(projectHere(),null);
+for(const [platform,wsl,cwd,ok] of [
+ ["windows",null,"C:\\新目录\\Example",true],["windows",null,"D:/Example",true],
+ ["windows",null,"C:relative",false],["windows",null,"\\\\server\\share",false],
+ ["windows",null,"/etc",false],["linux",null,"/work space",true],
+ ["windows","Ubuntu","/home/demo",true],["macos",null,"folder",false],
+]){
+ const host={...shell,window:()=>({platform}),settings:()=>({wsl}),spaces:()=>[{id:"s",active:true,machine:null}],focused:()=>({terminal:"t",space:"s",cwd})};
+ const here=vm.runInNewContext(read("perch/launch")+"\nprojectHere()",host);
+ assert.equal(here?.cwd??null,ok?cwd:null,platform+" "+cwd);
+}
 (async()=>{
+ for(const [platform,cwd,program] of [
+   ["windows","D:\\Work & Test","powershell.exe"],["macos","/demo folder","/usr/bin/open"],
+   ["linux","/demo","xdg-open"],["windows","\\\\server\\share",null],["windows","D:relative",null]
+ ]){
+   for(const machine of [null,"remote"]){
+     const seen=[],failures=[];
+     const host={View:class{},window:()=>({platform}),settings:()=>({}),props:()=>({overlay:"demo"}),
+       focused:()=>({terminal:"t",cwd,space:"s"}),spaces:()=>[{id:"s",machine}],checking:()=>false,notify:n=>failures.push(n.level),
+       exec:async(bin,args,options)=>{seen.push([bin,options.cwd]);return {code:1}},closeOverlay:id=>seen.push(id)};
+     const view=vm.runInNewContext(read("perch-finder/main")+"\nnew Finder()",host);
+     let job;view.init(null,{spawn:fn=>{job=fn()}});await job;
+     assert.deepEqual(failures,[program&&!machine?"error":"warning"]);
+     assert.deepEqual(seen,program&&!machine?[[program,cwd],"demo"]:["demo"]);
+   }
+ }
  const fsTemp=require('node:fs/promises'),path=require('node:path');
  const dir=await fsTemp.mkdtemp(path.join(require('node:os').tmpdir(),'perch-project-'));
  try {
@@ -41,6 +66,8 @@ assert.equal(projectHere(),null);
    await fsTemp.mkdir(child);
    const nodeProject=await projectCommands(child);
    assert.deepEqual(Array.from(nodeProject.items,([,cmd])=>cmd.join(" ")),["npm run test","npm run build","npm run dev"]);
+   await fsTemp.writeFile(path.join(dir,"pnpm-lock.yaml"),"x".repeat(1048577));
+   assert.equal((await projectCommands(child)).items[0][1][0],"pnpm");
  } finally {await fsTemp.rm(dir,{recursive:true,force:true});}
  let resolve;const delayed=new Promise(r=>resolve=r);
  const v=new Agents();v.init({},cx);const jobs=[];

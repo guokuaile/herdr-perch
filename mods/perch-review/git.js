@@ -18,7 +18,7 @@ export async function scan(cwd, on, scope) {
     if (top.code === 128 && /not a git repository|不是一个 git 仓库|不是 git 仓库/i.test(top.stderr)) return null;
     throw new Error(top.stderr.trim() || "Cannot read the Git repository");
   }
-  const root = top.stdout.replace(/\n$/, "");
+  const root = top.stdout.replace(/\r?\n$/, "");
   const head = await git(root, on, ["rev-parse", "--verify", "HEAD"], [0, 128]);
   const hasHead = Boolean(head.trim());
   let base = "HEAD", title = "Working tree", args = [], fresh = [];

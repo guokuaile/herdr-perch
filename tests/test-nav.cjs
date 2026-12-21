@@ -44,7 +44,7 @@ const host={...api,View:class{},ScrollHandle:{new:()=>({scroll_to_item(){}})},lo
  props:()=>props,settings:()=>({zoom}),layoutOptions:()=>({auto_hide_bar:option,desktop_glass:glass}),layout:()=>tree,shared:()=>null,window:()=>running,
  spaces:()=>[{active:true,id:"repo",tabs:[{id:'one',name:'one',active:true},{id:'two',name:'two'}]}],
  run:(cmd,arg)=>{
-  changes.push([cmd,arg.id]);
+  changes.push([cmd,arg?.id]);
   if(cmd==='layout.resize') [strip,inset,...strip.children].find(el=>el.id===arg.id).size.px=arg.px;
   if(cmd==='layout.hide'||cmd==='layout.show'){assert.equal(arg.id,inset.id);inset.hidden=cmd==='layout.hide'}
  },openOverlay:spec=>{overlays.push(spec);return "o"+overlays.length},closeOverlay:id=>closed.push(id)};
@@ -80,6 +80,14 @@ running.fullscreen=false;zoom=.5;render();
 const nav=strip.children.find(n=>n.id==='perch-nav');
 assert(nav.size.px>=83/zoom+59);
 zoom=1;render();assert.equal(nav.size.px,190);
+for (const platform of ["windows","linux"]) {
+ running.platform=platform; running.buttons=true;render();
+ assert.equal(inset.hidden,true);
+ for(const [id,command] of [["minimize","window.minimize"],["maximize","window.maximize"],["close-window","window.close"]]){
+   handlers.get(id)();assert.equal(changes.pop()[0],command);
+ }
+}
+running.platform="macos";running.buttons=false;
 const root=process.argv[2],model=require(root+'/mods/perch/model.js');
 const pets=require(root+'/mods/perch/roles.js').default;
 assert.equal(pets.length,12);

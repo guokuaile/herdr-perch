@@ -14,7 +14,7 @@ function item(){let id; const v=new Proxy({}, {get(_,k){return function(...args)
 };}});return v;}
 let space={id:'here',active:true,machine:null};
 let dark=false;
-const api={View:class{},v_flex:item,theme:()=>({}),h_flex:item,div:item,svg:item,image:item,checking:()=>false,focused:()=>({terminal:'t2',cwd:'/local'}),
+const api={window:()=>({platform:'macos'}),View:class{},v_flex:item,theme:()=>({}),h_flex:item,div:item,svg:item,image:item,checking:()=>false,focused:()=>({terminal:'t2',cwd:'/local'}),
 settings:()=>({zoom:1,dark}),openOverlay:o=>events.push(o),
 spaces:()=>space?[space]:[],run:(name,args)=>events.push([name,args]),scenes:[["vale","test"]],layoutOptions:()=>wall,
 layout:()=>root,appHome:()=>"/home",props:()=>({wall:"desk",overlay:"test"}),shared:key=>saved[key],setShared:(k,v)=>saved[k]=v,
@@ -112,7 +112,7 @@ console.log("Launcher: Claude, Codex --no-daemon in light and dark, Finder, upwa
    if(value==="glassOff"){assert(!root.window_blur);assert(!root.colors);}
    else{
      assert(root.window_blur);
-     assert.equal(root.colors.background,dark?"#0e356600":"#e3e0d900");
+     assert.equal(root.colors.background,dark?"#30303100":"#e3e0d900");
    }
    app.tools();assert.equal(events.length,0);
    if(value==="glass10"){
@@ -120,13 +120,13 @@ console.log("Launcher: Claude, Codex --no-daemon in light and dark, Finder, upwa
      delete root.window_blur;delete root.colors;
      app.materialAt=Date.now()-2000;
      app.tools();assert.equal(events.pop()?.[0],"layout.set");
-     assert.equal(root.colors.background,dark?"#0e356600":"#e3e0d900");
+     assert.equal(root.colors.background,dark?"#30303100":"#e3e0d900");
    }
    if(value==="glass20"){
      dark=!dark;app.tools();assert.equal(events.pop()[0],"layout.set");
-     assert.equal(root.colors.background,dark?"#0e356600":"#e3e0d900");
+     assert.equal(root.colors.background,dark?"#30303100":"#e3e0d900");
      dark=!dark;app.tools();assert.equal(events.pop()[0],"layout.set");
-     assert.equal(root.colors.background,dark?"#0e356600":"#e3e0d900");
+     assert.equal(root.colors.background,dark?"#30303100":"#e3e0d900");
    }
    assert.equal(JSON.stringify(root.background),before);
  }
@@ -183,7 +183,38 @@ console.log("Launcher: Claude, Codex --no-daemon in light and dark, Finder, upwa
  const {codexArgs,claudeArgs}=vm.runInContext("({codexArgs,claudeArgs})",api);
  const requests=[];
  const deskApi={...api,codexArgs,claudeArgs,Input:{new:item},exec:async(...args)=>{requests.push(args);return {code:0}}};
+ Object.assign(deskApi,vm.runInNewContext(source.replace(/^import .*;$/gm,"").replace(/^export /gm,"")+"\n;({runPython,localPath,nativeWindows})",deskApi));
  const Desk=vm.runInNewContext(deskSource.replace(/^import .*;$/gm,"").replace(/^export /gm,"")+"\nDesk",deskApi);
+ for(const [platform,program,path] of [
+   ["windows","py","D:\\Project & notes\\test.png"],["linux","python3","/work/demo 1.png"],["macos","python3","/tmp/demo.png"]
+ ]){
+   const seen=[];
+   deskApi.window=()=>({platform});
+   deskApi.exec=async(bin,args)=>{seen.push([bin,...args]);return {code:0,stdout:"{}"}};
+   await deskApi.runPython("desk.py","{}");
+   assert.equal(seen[0][0],program);
+   assert.deepEqual(seen[0].slice(-4),["-X","utf8","/home/mods/perch/desk.py","{}"]);
+   if(program==="py"){
+     assert.equal(seen[0][1],"-3");
+     deskApi.exec=async(bin,args)=>{
+       if(bin==="py")throw Error("cannot run py: missing");
+       assert.equal(bin,"python");assert.equal(args[0],"-B");return {code:0};
+     };
+     await deskApi.runPython("desk.py","{}");
+     deskApi.exec=async()=>{throw Error("timeout")};
+     await assert.rejects(deskApi.runPython("desk.py","{}"),/timeout/);
+   }
+   if(platform!=="macos"){
+     const chosen={path:"backgrounds/perch-123.png",ratio:1.5};
+     deskApi.exec=async(bin,args)=>{
+       assert.equal(bin,program);assert.equal(args.at(-1),path);
+       assert.match(args.at(-2),/wallpaper\.py$/);
+       return {code:0,stdout:JSON.stringify(chosen)};
+     };
+     assert.deepEqual({...await vm.runInContext("selectImage('desk',"+JSON.stringify(path)+")",deskApi)},chosen);
+   }
+ }
+ deskApi.window=api.window;deskApi.exec=async(...args)=>{requests.push(args);return {code:0}};
  const key="12345678-1234-1234-1234-123456789abc";
  const desk=Object.assign(Object.create(Desk.prototype),{key,page:"history",local:{},edit:{}});
  const url="https://mp.weixin.qq.com/s/AbcdeF01GHIJk_lmn-2345";
@@ -200,7 +231,7 @@ console.log("Launcher: Claude, Codex --no-daemon in light and dark, Finder, upwa
  const ref={key,timeline:[{prompt:"Read notes",files:["note.md","missing.txt"],links:{"note.md":"ref"}}]};
  const opened=[];
  deskApi.exec=async(binary,args)=>{
-   if(binary==="/usr/bin/python3"){
+   if(binary==="python3"){
      assert.deepEqual(JSON.parse(args.at(-1)),{mode:"reference",id:key,handle:"ref"});
      return {code:0,stdout:JSON.stringify({path:"/tmp/Note 1.md"})};
    }

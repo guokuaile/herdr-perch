@@ -110,7 +110,7 @@ export default class Review extends View {
       .child(h_flex().h(39).px(10).gap(6).items_center().flex_none().border_b(1).border_color(t.border)
         .child(div().text_color(t.accent).child(glyph("git-compare",16)))
         .child(div().font_semibold().child("Review"))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(here.branch ?? repo?.root?.split("/").pop() ?? ""))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(here.branch ?? repo?.root?.split(/[\\/]/).pop() ?? ""))
         .when(Boolean(files.length) && width > 400, el => el.child(div().text_color(t.dim).child(files.length + (files.length === 1 ? " file" : " files") + (fresh ? " · " + fresh + " new" : ""))).when(files.length > fresh, x => x.child(totals(files.filter(f => !f.fresh)).tooltip("Line counts for tracked files"))))
         .child(btn("refresh","Refresh",this.loading ? glyph("spinner").spin(800) : div().text_size(16).child("↻"),false,cx => this.load(cx)))
         .child(btn("close","Close review",glyph("x"),false,() => run("layout.hide",{id:"panel"}))))

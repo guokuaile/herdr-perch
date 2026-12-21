@@ -1,0 +1,75 @@
+name: Desktop compatibility
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+            sha: bcd5055b2309268cdd9e7fa4b6ddfa3e3abc5c6ffb133dcbe61cea44a4a51d35
+          - runner: windows-2025
+            target: windows-x86_64
+            sha: f3aa46d831b820315c5df0a07be39cbe7e88adbc0c5fbd648ab3c357806621f1
+          - runner: macos-15
+            target: macos-aarch64
+            sha: 059211c15036c5c71ae5c8dd6b7f628c787d60cfd1d189314f50c88d6a2345dc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install Linux runtime library if missing
+        if: runner.os == 'Linux'
+        run: |
+          if ! dpkg -s libxkbcommon-x11-0 >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y libxkbcommon-x11-0
+          fi
+      - name: Check the pinned Herdr release and install into a temporary profile
+        shell: python
+        env:
+          TARGET: ${{ matrix.target }}
+          SHA256: ${{ matrix.sha }}
+          HERDR_TELEMETRY: '0'
+          PYTHONUTF8: '1'
+        run: |
+          import hashlib, os, pathlib, subprocess, sys, tempfile
+          work = pathlib.Path(tempfile.mkdtemp(dir=os.environ['RUNNER_TEMP']))
+          def fetch(url, path, sha):
+              subprocess.run(['curl', '-fsSL', '--retry', '3', '--max-time', '90', url, '-o', str(path)], check=True)
+              if hashlib.sha256(path.read_bytes()).hexdigest() != sha:
+                  raise SystemExit(f'Checksum mismatch for {path.name}')
+          archive = work / 'app.tar.gz'
+          target = os.environ['TARGET']
+          fetch(f'https://releases.herdr.dev/app/0.1.21/herdr-app-{target}.tar.gz', archive, os.environ['SHA256'])
+          subprocess.run(['tar', '-xzf', str(archive), '-C', str(work)], check=True)
+          binary = work / 'herdr-app'
+          if sys.platform == 'darwin':
+              binary.mkdir()
+              (binary / 'herdr-app').symlink_to(work / 'Herdr.app/Contents/MacOS/Herdr')
+          os.environ['PATH'] = str(binary) + os.pathsep + os.environ['PATH']
+          os.environ['HERDR_APP_HOME'] = str(work / 'profile')
+          icons = work / 'profile/icons'
+          icons.mkdir(parents=True)
+          for name, sha in [('claude', '670b3d8d749d0815ad8f7e62a59d51cb5e2053cb19403f3541a8aed7036a877f'),
+                            ('codex', '4a2f43ce46b5b6e3722c95088f88d26ef91e6a8c2e598e70642a1c54367386e4')]:
+              fetch(f'https://raw.githubusercontent.com/herdrdev/herdr-app/v0.1.21/defaults/icons/{name}.svg', icons / (name + '.svg'), sha)
+          subprocess.run(['herdr-app', '--version'], check=True)
+          subprocess.run([sys.executable, '-B', '-X', 'utf8', 'tests/check.py'], check=True)

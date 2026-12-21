@@ -9,7 +9,7 @@ from pathlib import Path
 
 MAX_BYTES = 6 * 1024 * 1024
 RECOVERY_BYTES = 64 * 1024 * 1024
-_SECRET = re.compile(r'(?i)(?:sk-[A-Za-z0-9_-]{12,}|(?:api[_-]?key|token|password|secret)\s*[:=]\s*\S+|https?://\S+|/[A-Za-z0-9_.\-/]+)')
+_SECRET = re.compile(r'(?i)(?:sk-[A-Za-z0-9_-]{12,}|(?:api[_-]?key|token|password|secret)\s*[:=]\s*\S+|https?://\S+|(?:[A-Z]:[\\/]|\\\\)[^\r\n]*|/[A-Za-z0-9_.\-/]+)')
 _SPACE = re.compile(r'\s+')
 
 def clean(text, limit=140):

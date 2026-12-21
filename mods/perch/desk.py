@@ -1,15 +1,55 @@
 """Read local CLI histories on request. Live panes come only from Herdr."""
+from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
+import shutil
 import sys
 from quota import quotas
 from transcript import clean, parse, history_prompts, history_input
 
 UUID = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
+
+
+def local_path(value):
+    if not isinstance(value, str) or not value or '\0' in value:
+        return None
+    if os.name == 'nt':
+        # Rust may report a verbatim drive path. Do not probe UNC or device namespaces.
+        value = re.sub(r'^\\\\\?\\(?=[A-Za-z]:[\\/])', '', value)
+        if not re.match(r'^[a-zA-Z]:[\\/]', value) or ':' in value[2:]:
+            return None
+    p = Path(value)
+    return p if p.is_absolute() else None
+
+
+def owned(file):
+    if os.name != 'nt':
+        return file.stat().st_uid == os.getuid()
+    # st_uid is always zero on Windows. Compare the owner's SID with the process token.
+    import ctypes as ct
+    adv = ct.windll.advapi32
+    kernel = ct.windll.kernel32
+    owner, descriptor, token = ct.c_void_p(), ct.c_void_p(), ct.c_void_p()
+    if adv.GetNamedSecurityInfoW(str(file), 1, 1, ct.byref(owner), None, None, None, ct.byref(descriptor)):
+        return False
+    try:
+        if not adv.OpenProcessToken(ct.c_void_p(-1), 8, ct.byref(token)):
+            return False
+        needed = ct.c_ulong()
+        adv.GetTokenInformation(token, 1, None, 0, ct.byref(needed))
+        info = ct.create_string_buffer(needed.value)
+        if not adv.GetTokenInformation(token, 1, info, len(info), ct.byref(needed)):
+            return False
+        return bool(adv.EqualSid(owner, ct.c_void_p.from_buffer(info)))
+    finally:
+        if token.value:
+            kernel.CloseHandle(token)
+        kernel.LocalFree(descriptor)
 
 
 def inside(path, base):
@@ -18,9 +58,9 @@ def inside(path, base):
 
 def file_for(r, home):
     sid,provider = r['session_id'],r['provider']
-    p = Path(r.get('transcript_path') or '')
+    p = local_path(r.get('transcript_path'))
     root = home/('.codex/sessions' if provider=='codex' else '.claude/projects')
-    if not p.is_absolute() or not UUID.fullmatch(sid) or not inside(p,root) or p.is_symlink():
+    if not p or not UUID.fullmatch(sid) or not inside(p,root) or p.is_symlink():
         return None
     if p.name != sid+'.jsonl' and not (provider=='codex' and p.name.endswith('-'+sid+'.jsonl')):
         return None
@@ -54,24 +94,26 @@ def project_tasks(home, sid):
 def document(raw, cwd, home):
     # Only structured tool paths, under known local roots. Never infer a file from a shell command.
     if not isinstance(raw, str) or not raw or len(raw)>4096 or any(ord(ch)<32 for ch in raw) or '://' in raw: return None
-    file = Path(raw)
+    directory = local_path(cwd)
+    if not directory: return None
+    file = local_path(raw) or Path(raw)
+    if os.name == 'nt' and not local_path(raw) and (file.anchor or ':' in raw): return None
     if '..' in file.parts or file.suffix.lower() not in {
         '.md','.txt','.mdx','.rst','.js','.ts','.jsx','.tsx','.css','.swift','.py',
         '.go','.java','.kt','.rs','.c','.cpp','.h','.vue','.sh','.sql','.toml','.json','.yaml','.yml'
     }: return None
     if not file.is_absolute():
-        if not cwd or not Path(cwd).is_absolute(): return None
-        file = Path(cwd)/file
+        file = directory/file
     try:
         if file.is_symlink(): return None
         file = file.resolve(strict=True)
-        if not cwd or not Path(cwd).is_absolute(): return None
-        project = Path(cwd).resolve(strict=True)
-        if project in (Path('/'), home.resolve()) or not project.is_dir(): return None
+        project = directory.resolve(strict=True)
+        if project == project.parent or project == home.resolve() or not project.is_dir(): return None
+        if not local_path(str(file)) or not local_path(str(project)): return None
         roots = (project, home/'.claude/rules', home/'.claude/skills', home/'.agents/skills')
         if not any(inside(file,root) for root in roots): return None
-        if re.search(r'(?i)(?:^|/)(?:\.git|\.ssh|\.aws|\.env|\.gnupg|\.kube)(?:/|$|\.)|(?:secret|credential|password|token|private[_-]?key|auth\.json)', str(file)): return None
-        if file.is_file() and file.stat().st_uid==os.getuid(): return str(file)
+        if re.search(r'(?i)(?:^|/)(?:\.git|\.ssh|\.aws|\.env|\.gnupg|\.kube)(?:/|$|\.)|(?:secret|credential|password|token|private[_-]?key|auth\.json)', file.as_posix()): return None
+        if file.is_file() and owned(file): return str(file)
     except (OSError, RuntimeError, ValueError):
         return None
 
@@ -135,7 +177,7 @@ def history(home):
     db = home/'.codex/state_5.sqlite'
     if db.is_file() and not db.is_symlink():
         try:
-            with sqlite3.connect(db.as_uri()+'?mode=ro',uri=True,timeout=.2) as c:
+            with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True,timeout=.2)) as c:
                 for sid,file,when,cwd,title,model in c.execute(
                     "SELECT id,rollout_path,updated_at,cwd,title,model FROM threads "
                     "WHERE source='cli' AND (has_user_event=1 OR length(trim(title))>0) "
@@ -174,11 +216,11 @@ def history(home):
     rows=[]
     for r in sorted(index.values(),key=lambda v:-v['updated_at']):
         cwd=r.get('cwd')
-        if not isinstance(cwd,str) or '\0' in cwd or not os.path.isabs(cwd) or not file_for(r,home):
+        if not local_path(cwd) or not file_for(r,home):
             continue
         rows.append(dict(key=r['session_id'], provider=r['provider'],project=Path(cwd).name,
                          title=clean(r.get('title'),80),model=clean(r.get('model'),50),
-                         time=r['updated_at'],resume=cwd if os.path.isdir(cwd) else None))
+                         time=r['updated_at'],resume=str(local_path(cwd)) if local_path(cwd).is_dir() else None))
         if len(rows)>=48:
             break
     return rows,index,issues
@@ -186,9 +228,23 @@ def history(home):
 
 def snapshot(request, home):
     mode = request.get('mode')
-    if mode == 'reference':
+    if mode in ('reference', 'open'):
         record = history(home)[1].get(request.get('id'))
-        return {'path': reference(record, home, request.get('handle'))}
+        path = reference(record, home, request.get('handle'))
+        if mode == 'open' and path:
+            # Always launch a text editor, never the file's executable association.
+            editors = ('notepad.exe',) if os.name == 'nt' else ('gnome-text-editor', 'kate', 'gedit', 'mousepad', 'pluma', 'xed', 'kwrite', 'code')
+            editor = next(filter(None, map(shutil.which, editors)), None)
+            if not editor:
+                return {'error': '没有找到可用的图形文本编辑器'}
+            process = subprocess.Popen([editor, path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                if process.wait(timeout=0.6) != 0:
+                    return {'error': '文本编辑器启动失败'}
+            except subprocess.TimeoutExpired:
+                # A new GUI window owns the file and outlives this short-lived reader.
+                return {'path': path}
+        return {'path': path}
     out = {'issues': [], 'quota': quotas(home)}
     if mode == 'history':
         saved, index, issues = history(home)

@@ -1,5 +1,5 @@
 {
   "place": "none",
-  "title": "Open Current Directory in Finder",
+  "title": "Open Current Directory",
   "overlay": { "kind": "dialog", "width": 248, "height": 40 }
 }

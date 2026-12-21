@@ -2,7 +2,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { appHome, exec, readTextFile, writeTextFile, props, closeOverlay, run, spaces, window, settings, theme, layoutOptions, notify } from "herdr";
 
-import { claudeArgs, codexArgs, deskImage } from "./launch.js";
+import { claudeArgs, codexArgs, deskImage, runPython, localPath, nativeWindows } from "./launch.js";
 import { pose } from "./model.js";
 const light={
   canvas:"#fcfcfc", paper:"#ffffff", rail:"#f5f5f7", field:"#ffffff",
@@ -57,7 +57,7 @@ export function age(ms) {
 }
 const qty = n => !Number.isFinite(n)?"—":n>=1e6?(n/1e6).toFixed(2)+"M":n>=1000?(n/1000).toFixed(1)+"k":String(n);
 async function sessionSnapshot(req) {
-  const out=await exec("/usr/bin/python3",["-B","-Es",appHome()+"/mods/perch/desk.py",req],{timeout:14000});
+  const out=await runPython("desk.py",req);
   if (out.code!==0) throw new Error("local reader exit "+out.code);
   return JSON.parse(out.stdout);
 }
@@ -270,7 +270,10 @@ export class Desk {
       const article=turn.prompt.match(/^(\/[A-Za-z][\w.:-]{0,79}) (https:\/\/mp\.weixin\.qq\.com\/s\/[A-Za-z0-9_-]{22})$/);
       const prompt=article?press("article-"+i,"打开微信原文",(_event,cx)=>cx.spawn(async()=>{
         try {
-          const result=await exec("/usr/bin/open",[article[2]],{timeout:5000});
+          const url=article[2];
+          const result=nativeWindows()
+            ? await exec("rundll32.exe",["url.dll,FileProtocolHandler",url],{timeout:5000})
+            : await exec(window()?.platform==="macos"?"/usr/bin/open":"xdg-open",[url],{timeout:5000});
           if(result.code!==0)throw new Error("open exited "+result.code);
         } catch(error) {
           notify({title:"无法打开微信原文",body:String(error),level:"error"});
@@ -296,10 +299,11 @@ export class Desk {
             }
             files.child(press("document-"+i+"-"+n,"打开 "+name,(_event,cx)=>cx.spawn(async()=>{
               try{
-                const {path}=await sessionSnapshot(JSON.stringify({mode:"reference",id:d.key,handle}));
-                if(!path?.startsWith("/"))throw new Error("原文件已移动、删除或不可访问");
-                const result=await exec("/usr/bin/open",["-t",path],{timeout:5000});
-                if(result.code!==0)throw new Error("文本编辑器无法打开文件");
+                const mac=window()?.platform==="macos";
+                const {path,error}=await sessionSnapshot(JSON.stringify({mode:mac?"reference":"open",id:d.key,handle}));
+                if(error || !localPath(path))throw new Error(error || "原文件已移动、删除或不可访问");
+                if(mac && (await exec("/usr/bin/open",["-t",path],{timeout:5000})).code!==0)
+                  throw new Error("文本编辑器无法打开文件");
               }catch(error){
                 notify({title:"无法打开 "+name,body:String(error),level:"warning"});
               }

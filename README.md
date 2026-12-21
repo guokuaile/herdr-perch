@@ -1,6 +1,6 @@
 # 栖木 · Perch
 
-A macOS layout for [Herdr](https://herdr.dev/). Follow a session from its terminal to the inbox or find its pixel companion walking through a moonlit shrine.
+A [Herdr](https://herdr.dev/) layout for Windows, macOS and Linux. Follow a session from its terminal to the inbox or find its pixel companion walking through a moonlit shrine.
 
 同时跑几个项目时，先看左侧哪个会话在等你。点会话回到对应分屏，也可以从动态场景里找到它。这个公开版带 **12 个原创像素伙伴、每个 9 组动作和 5 个场景**，沿用 Herdr 的终端和工作区。
 
@@ -12,41 +12,23 @@ A macOS layout for [Herdr](https://herdr.dev/). Follow a session from its termin
 
 ## 安装
 
-在 macOS 上启动过一次 Herdr，确保终端能运行 `herdr-app`。验证环境为 Herdr App 0.1.21 和 hc 0.1.23。其他版本的接口可能有差异。
+先[安装 Herdr](https://github.com/herdrdev/herdr-app#install)，启动一次。下载 [Perch ZIP](https://github.com/guokuaile/herdr-perch/archive/refs/heads/main.zip) 并解压，在仓库根目录打开终端。检查下方的数据与权限说明，确认能运行 `herdr-app --version`。安装和本机历史使用 Python 3.9+ 标准库。
 
-**交给你的编程助手安装**，复制下面这段即可。
+| 系统 | 安装命令 | 打开当前目录 |
+| --- | --- | --- |
+| Windows x64 · PowerShell | `py -3 -B -X utf8 install.py`，没有 py 时用 `python -B -X utf8 install.py` | 资源管理器 |
+| macOS · Apple Silicon | `python3 -B -X utf8 install.py` | Finder |
+| Linux · x64 / ARM64 | `python3 -B -X utf8 install.py` | 文件管理器，需要 xdg-open |
 
-> 请按 Herdr 安装说明检查 https://github.com/guokuaile/herdr-perch 的 RECIPE.md 和文件。说明本机读取、程序执行及远程访问范围。把 perch 布局、五个同名系列模块和两份主题并列安装，保留已有布局与个人配置。不要覆盖同名文件，快捷键有冲突时先保留原键。逐个运行 herdr-app check，最后切到 perch。
+安装完成后在 Herdr 的布局选择器中选 **栖木 · Perch**。安装器根据 `HERDR_APP_HOME`、`XDG_CONFIG_HOME/herdr-app`、用户主目录下的 `.config/herdr-app` 依次定位。Windows 请在宿主 PowerShell 中安装。打开 WSL 模式时，本机命令和日志读取在所选发行版中执行，需要发行版里的 Python 3 和 wslpath。
 
-**手动安装**，先下载 [ZIP](https://github.com/guokuaile/herdr-perch/archive/refs/heads/main.zip) 并解压，或运行 `git clone https://github.com/guokuaile/herdr-perch.git`。在解压或克隆出的仓库根目录核对下方权限说明后运行。安装会先检查全部目标，遇到重名即停止。
+**交给编程助手安装**时可复制以下内容。
 
-```sh
-(
-  set -eu
-  dest="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
-  test -d "$dest/layouts" || { echo "Open Herdr first."; exit 1; }
-  command -v herdr-app >/dev/null
-  set -- layouts/perch.json themes/perch-day.json themes/perch-night.json \
-    mods/perch mods/perch-agents mods/perch-tabs mods/perch-review mods/perch-finder
-  for file do
-    test -e "$file" || { echo "Missing $file"; exit 1; }
-    if test -e "$dest/$file" || test -L "$dest/$file"; then
-      echo "Already exists: $dest/$file"
-      exit 1
-    fi
-  done
-  mkdir -p "$dest/mods" "$dest/themes"
-  for file do cp -Rn "$file" "$dest/$file"; done
-  for file do
-    case "$file" in mods/*) herdr-app check "$dest/$file" ;; esac
-  done
-  herdr-app do layout.switch '{"name":"perch"}'
-)
-```
+> 请检查 https://github.com/guokuaile/herdr-perch 的 RECIPE.md、install.py 和数据访问范围，按本机系统运行安装脚本。在 Herdr 选用 perch，保留其他布局、快捷键和设置。遇到同名文件时停止并列出冲突项。
 
-- **可选快捷键**。将 [keys.json](keys.json) 中 `layout:perch` 下缺少的键合并到本机同名区段。保留原文件和现有绑定。Control + Fn + F 填充，Control + Fn + C 居中。调用 macOS 窗口菜单需要辅助功能权限。
-- **切回或移除**。按 Control + Shift + L 切回原布局。移除时只处理安装清单里的八个目标和自己添加的键。保留个人设置、待办和其他布局。更新前备份本机自定义的布局文件和角色。
-- **不需要额外账号**。只有要从按钮启动或恢复对应会话时，才需要在相应机器的交互式 Shell 中装好并配置 `claude` 或 `codex`。本机历史读取使用 `/usr/bin/python3` 标准库，Git 面板需要支持 `--no-lazy-fetch` 的 Git。
+- **安装与更新**。脚本预检八个目标并在临时目录检查五个模块。已有同名文件时停止。更新前先切到其他布局，备份并移走 `layouts/perch.json`、`themes/perch-day.json`、`themes/perch-night.json` 及 `install.py` 中列出的五个模块目录。可从备份恢复自定义壁纸等改动。
+- **快捷键与移除**。仅 macOS 可按需合并 [keys.json](keys.json) 里未占用的按键。Control + Fn + F 填充，Control + Fn + C 居中，需要辅助功能权限。移除时切回原布局，只删除上述八个目标和自己添加的按键。
+- **可选功能**。对应机器装好 Claude Code 或 Codex 才能启动和恢复会话。Git 面板需要支持 `--no-lazy-fetch` 的 Git。Windows 用记事本打开受支持的文本文件，Linux 会寻找 GNOME Text Editor、Kate、gedit、Mousepad、Pluma、Xed、KWrite 或 VS Code。Windows 和 Linux 本机壁纸支持 PNG 或 JPEG，最大 64 MiB、1 亿像素。
 
 ## 日常使用
 
@@ -55,11 +37,11 @@ A macOS layout for [Herdr](https://herdr.dev/). Follow a session from its termin
 | Workspaces / AI Sessions | 工作区和会话分别洗牌分配，优先保留现有绑定。展开会话看子助手，点待确认的问题回终端回答。 |
 | 会话收件箱 | 在线页展示 Herdr 状态和跳转。最近会话页可搜索本机 Claude、Codex 记录，查看时间线、计划与待办，二次确认后在原目录恢复会话。 |
 | Activity | 在五个场景间切换，点地面或用方向键移动伙伴，回车返回对应终端。Collection 可搜索、预览动作和更换伙伴。 |
-| 底栏 | 打开 Files、Changes、Review、Claude、Codex、Finder，或分别调整终端和收件箱的背景。项目命令可从命令面板搜索「栖木」。 |
+| 底栏 | 打开 Files、Changes、Review、Claude、Codex、系统文件管理器，或分别调整终端和收件箱的背景。项目命令可从命令面板搜索「栖木」。 |
 
-在底栏点击图片图标，进入「终端外观」选择桌面毛玻璃。顶栏、侧栏、终端和底栏共用同一层背景。关闭毛玻璃会恢复先前的壁纸设置。
+在底栏点击图片图标，进入「终端外观」选择桌面毛玻璃。顶栏、侧栏、终端和底栏共用同一层背景。实际模糊效果由系统与桌面环境决定。关闭毛玻璃会恢复先前的壁纸设置。
 
-开启毛玻璃后，栖木通过终端背景查询（OSC 11）向程序提供参考色，浅色模式用暖灰，深色模式用蓝色。Codex 会据此绘制输入区和已发送消息，其他读取终端底色的程序也可能调整配色。切换后如果旧会话仍沿用原色，在新标签恢复会话即可。Claude Code 有独立的消息底色和输入边线，公开版启动按钮沿用内置 ANSI 主题，不改全局配置。
+开启毛玻璃后，栖木通过终端背景查询（OSC 11）向程序提供参考色，浅色模式用暖灰，深色模式用炭灰。Herdr 也用这层颜色绘制尚未上屏的拼音，并保留下划线。Codex 会据此绘制输入区和已发送消息，其他读取终端底色的程序也可能调整配色。切换后如果旧会话仍沿用原色，在新标签恢复会话即可。Claude Code 有独立的消息底色和输入边线，公开版启动按钮沿用内置 ANSI 主题，不改全局配置。
 
 ![樱灯参道场景，四位像素伙伴分别对应四个演示会话](images/activity.png)
 
@@ -74,4 +56,4 @@ A macOS layout for [Herdr](https://herdr.dev/). Follow a session from its termin
 
 ## 开发验证
 
-在运行过 Herdr 的 macOS 上，安装 Node.js 24 或更新版本后，从仓库根目录执行 `sh tests/check.sh`。脚本在临时副本里检查五个模块，读取 Herdr 自带的图标，使用合成记录测试会话历史，并核对动作、移动、分屏、导航和差异比较。测试不启动真实模型会话。
+启动过 Herdr 并安装 Node.js 24+ 后，在仓库根目录运行 `python3 -B -X utf8 tests/check.py`，Windows 用 `py -3 -B -X utf8 tests/check.py`。macOS 和 Linux 也可用 `sh tests/check.sh`。[三端检查](https://github.com/guokuaile/herdr-perch/actions/workflows/desktop.yml) 固定使用 Herdr App 0.1.21，覆盖 Windows x64、macOS ARM64 和 Linux x64。图形界面、系统输入法和桌面模糊效果需在具体桌面上验证。脚本在临时副本里检查五个模块，读取 Herdr 自带的图标，使用合成记录测试会话历史，并核对动作、移动、分屏、导航和差异比较。测试不启动真实模型会话。

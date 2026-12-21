@@ -1,7 +1,33 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { scenes } from "./model.js";
-import { settings, props, closeOverlay, openOverlay, readTextFile, writeTextFile, setShared, appHome, checking, exec, focused, layout, layoutOptions, notify, pickFiles, run, shared, spaces, theme } from "herdr";
+import { settings, props, closeOverlay, openOverlay, readTextFile, writeTextFile, setShared, appHome, window, checking, exec, focused, layout, layoutOptions, notify, pickFiles, run, shared, spaces, theme } from "herdr";
+
+export const nativeWindows = () => window()?.platform === "windows" && !settings().wsl;
+export function localPath(value) {
+  if (typeof value !== "string" || /[\0\r\n]/.test(value)) return false;
+  return nativeWindows() ? /^[a-z]:[\\/]/i.test(value) : value.startsWith("/") && !value.startsWith("//");
+}
+
+// Commands run in the WSL guest when enabled, but appHome() stays on the host.
+export async function runPython(script, ...args) {
+  let base = appHome();
+  if (window()?.platform === "windows" && settings().wsl) {
+    const path = await exec("wslpath", ["-u", base], {timeout:5000});
+    if (path.code !== 0 || !path.stdout.startsWith("/")) throw new Error("WSL 无法访问 Herdr 目录");
+    base = path.stdout.trimEnd();
+  }
+  const argv = ["-B", "-Es", "-X", "utf8", base + "/mods/perch/" + script, ...args];
+  const options = {timeout:14000};
+  if (!nativeWindows()) return exec("python3", argv, options);
+  try {
+    return await exec("py", ["-3", ...argv], options);
+  } catch (error) {
+    // Only retry a missing launcher. Never repeat a command that started.
+    if (!String(error).includes("cannot run py:")) throw error;
+    return exec("python", argv, options);
+  }
+}
 
 export function codexArgs() {
   const palette = settings().dark ? "nord" : "github";
@@ -22,6 +48,15 @@ function start(argv) {
 async function selectImage(page, path) {
   if (!path) path = (await pickFiles({ prompt: page==="desk"?"用作会话管理背景":"用作终端背景", multiple: false }))?.[0];
   if (!path || shared("layout")!=="perch") return;
+  if (!localPath(path)) throw new Error("请选择本机图片");
+  if (window()?.platform !== "macos") {
+    const result = await runPython("wallpaper.py", path);
+    if (result.code !== 0) throw new Error("无法导入图片，请检查 PNG、JPEG 文件和背景目录权限");
+    const selected = JSON.parse(result.stdout);
+    if (!localImage(selected.path) || !(selected.ratio > 0) || !Number.isFinite(selected.ratio))
+      throw new Error("图片格式或尺寸无效");
+    return shared("layout")==="perch" ? selected : null;
+  }
   const info = await exec("/usr/bin/sips", ["-g", "format", "-g", "pixelWidth", "-g", "pixelHeight", path]);
   const format = info.stdout.match(/^\s+format: (png|jpeg)$/m)?.[1];
   if (info.code !== 0 || !format || !/pixelWidth: [1-9]/.test(info.stdout) || !/pixelHeight: [1-9]/.test(info.stdout)) {
@@ -89,14 +124,14 @@ function tool(id,icon,label,action,press){
 }
 function projectHere() {
   const space=spaces().find(s=>s.active), cwd=focused()?.cwd || space?.folder;
-  if (space?.machine!==null || !cwd?.startsWith("/")) return null;
+  if (space?.machine!==null || !localPath(cwd)) return null;
   return {space:space.id,cwd};
 }
 
 // Inspect manifests as text. Never evaluate a project or interpolate its scripts into a shell.
 async function projectCommands(cwd) {
-  const git=await exec("/usr/bin/git",["--no-optional-locks","-c","core.fsmonitor=false","rev-parse","--show-toplevel"],{cwd,timeout:4000});
-  const root=git.code===0?git.stdout.replace(/\n$/,""):null;
+  const git=await exec("git",["--no-optional-locks","-c","core.fsmonitor=false","rev-parse","--show-toplevel"],{cwd,timeout:4000});
+  const root=git.code===0?git.stdout.replace(/\r?\n$/,""):null;
   const folders=root && root!==cwd?[cwd,root]:[cwd];
   for (const folder of folders) {
     const items=[];
@@ -104,7 +139,7 @@ async function projectCommands(cwd) {
     if (swift!=null) {
       items.push(["测试",["swift","test"]],["构建",["swift","build"]]);
       const targets=[...swift.matchAll(/\.executableTarget\s*\(\s*name\s*:\s*"([A-Za-z0-9_][\w-]*)"/g)].map(m=>m[1]);
-      const target=targets.length===1?targets[0]:targets.find(k=>k.toLowerCase()===folder.split("/").at(-1).toLowerCase());
+      const target=targets.length===1?targets[0]:targets.find(k=>k.toLowerCase()===folder.split(/[\\/]/).at(-1).toLowerCase());
       if(target) items.push(["运行",["swift","run",target]]);
       return {folder,items};
     }
@@ -114,8 +149,16 @@ async function projectCommands(cwd) {
       let runner=String(doc?.packageManager??"").split("@")[0];
       if (!["npm","pnpm","yarn","bun"].includes(runner)) {
         runner="npm";
-        for (const [file,name] of [["pnpm-lock.yaml","pnpm"],["yarn.lock","yarn"],["bun.lock","bun"]])
-          if ((await exec("/bin/test",["-f",folder+"/"+file])).code===0){runner=name;break}
+        // Test filenames only. Lockfiles routinely exceed Herdr's text read limit.
+        const locks=[["pnpm-lock.yaml","pnpm"],["yarn.lock","yarn"],["bun.lock","bun"]];
+        if(nativeWindows()){
+          const probe=await exec("powershell.exe",["-NoProfile","-NonInteractive","-Command",
+            "'pnpm-lock.yaml','yarn.lock','bun.lock' | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1"],{cwd:folder,timeout:5000});
+          if(probe.code!==0)throw new Error("无法检查项目锁文件");
+          runner=locks.find(([file])=>file===probe.stdout.trim())?.[1]??"npm";
+        }else for(const [file,name] of locks) {
+          if((await exec("test",["-f",folder+"/"+file])).code===0){runner=name;break}
+        }
       }
       for (const [title,key] of [["测试","test"],["构建","build"],["启动服务",scripts.dev?"dev":"start"]])
         if (typeof scripts[key]==="string" && scripts[key].trim()) items.push([title,[runner,"run",key]]);
@@ -202,7 +245,7 @@ export class Launcher extends View {
       .child(h_flex().items_center().gap(8).child(div().text_size(14).font_semibold().text_color(t.foreground).child("项目命令"))
         .child(div().flex_1()).child(div().text_size(11).text_color(t.dim).child("在新标签页运行"))
         .child(tool("dismiss","workspace-chrome/x","关闭",()=>closeOverlay(props().overlay))))
-      .child(div().truncate().text_color(t.muted).text_size(11.5).tooltip(folder).child(folder.length>45?"…/"+folder.split("/").slice(-2).join("/"):folder));
+      .child(div().truncate().text_color(t.muted).text_size(11.5).tooltip(folder).child(folder.length>45?"…/"+folder.split(/[\\/]/).slice(-2).join("/"):folder));
     if (this.message || !this.presets) panel.child(div().pt(12).text_size(13).text_color(t.muted).child(this.message||"读取项目中…"));
     for (const [label,argv] of this.presets?.items||[]) {
       const command=argv.join(" ");
@@ -214,7 +257,7 @@ export class Launcher extends View {
             notify({title:"工作目录已变化，请重新选择命令",level:"warning"});return;
           }
           closeOverlay(props().overlay);
-          run("tab.new",{space:now.space,folder,name:label+" · "+folder.split("/").at(-1),argv});
+          run("tab.new",{space:now.space,folder,name:label+" · "+folder.split(/[\\/]/).at(-1),argv});
         })
         .child(div().text_color(t.foreground).text_size(13).child(label))
         .child(div().flex_1().truncate().text_right().text_color(t.accent).text_size(12).child(command)));
@@ -269,7 +312,7 @@ export class Launcher extends View {
       panel.child(h_flex().h(15).flex_none().items_center()
         .child(div().text_size(12.5).font_medium().child("桌面毛玻璃"))
         .child(div().flex_1())
-        .child(div().text_size(11.5).text_color(t.muted).child("侧栏与终端 · 关闭后恢复壁纸")));
+        .child(div().text_size(11.5).text_color(t.muted).child(window()?.platform==="macos"?"侧栏与终端 · 关闭后恢复壁纸":"模糊效果取决于桌面环境")));
       panel.child(segments("desktop_glass"));
       const on=layoutOptions().auto_hide_bar===true;
       const label="自动隐藏顶栏";
@@ -286,11 +329,11 @@ export class Launcher extends View {
 
   tools() {
     const t = theme();
-    // Paint the desktop once, on the root. The transparent terminal color supplies
-    // OSC 11 to clients like Codex that derive opaque message fills from its RGB.
+    // Herdr paints IME preedit with the opaque RGB and reports it via OSC 11.
+    // Keep both neutral while the root alone paints the desktop.
     const choice=layoutOptions().desktop_glass;
     const glass=/^glass(10|20|30)$/.test(choice);
-    const key=glass?(settings().dark?"#0e356600":"#e3e0d900"):"off";
+    const key=glass?(settings().dark?"#30303100":"#e3e0d900"):"off";
     // A layout write can lose a concurrent edit. Check the saved value again after the echo settles.
     if(choice && !checking() && shared("layout")==="perch" &&
        (this.material!==key || Date.now()-this.materialAt>=1000)){
@@ -311,9 +354,9 @@ export class Launcher extends View {
       }
     }
     const active = spaces().find(s => s.active);
-    const canOpen = active?.machine === null && focused()?.terminal && focused()?.cwd?.startsWith("/");
+    const canOpen = active?.machine === null && focused()?.terminal && localPath(focused()?.cwd);
     const divider=()=>div().mx(2).w(1).h(13).flex_none().bg(t.border);
-    const finder=tool("perch-folder","files/folder",canOpen?"在 Finder 中打开当前目录":"需要本机终端",
+    const finder=tool("perch-folder","files/folder",canOpen?(window()?.platform==="macos"?"在 Finder 中打开当前目录":"在文件管理器中打开当前目录"):"需要本机终端",
       ()=>{if(canOpen)run("mod.open",{name:"perch-finder"})})
       .when(!canOpen,el=>el.text_color(t.dim).opacity(.5));
     const agent = (key, name, argv) => h_flex().id("perch-" + key).h(24).px(6).flex_none()

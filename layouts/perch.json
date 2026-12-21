@@ -82,7 +82,7 @@
     "desktop_glass": {
       "kind": "choice",
       "label": "桌面毛玻璃",
-      "description": "顶栏、侧栏、终端和底栏一起显示模糊桌面。关闭后恢复原背景。",
+      "description": "整个窗口共用透明度，模糊效果取决于系统和桌面环境。关闭后恢复原背景。",
       "default": "glassOff",
       "choices": [
         {
