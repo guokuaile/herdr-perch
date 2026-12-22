@@ -34,6 +34,30 @@ for(const [icon,cmd,dir] of [['right','split','right'],['down','split','down'],[
  tap('split-p1-'+(cmd==='split'?'split-':'')+icon);const [action,arg]=events.pop();assert.equal(action,'pane.'+cmd);assert.equal(arg.pane,'p1');assert.equal(arg.direction,dir)
 }
 console.log('Perch handlers: terminal → inbox → activity, scene ↔ gallery, no pause, 4 split controls target correct pane.');
+// Choosing a companion for a terminal without an agent changes its workspace's; a session trades its own draw.
+{
+  const store={'perch.workspaceRoles':[['s1','pip'],['s2','bolt']]};
+  api.shared=k=>store[k];api.setShared=(k,v)=>{store[k]=v};
+  api.swap=(rows,current,role)=>{current.pet=role;return rows.map(r=>[r.address,r.pet.slug])};
+  const bare={address:'t1',space:'s1',shell:true,pet:{slug:'pip'},own:{slug:'clove'}},session={address:'t2',space:'s1',pet:{slug:'lumi'}};
+  // Only a holder in the same list is offered as the one to swap with.
+  const peer={address:'t4',space:'s2',space_name:'Second',pet:{slug:'rue'}};
+  a.rows=[bare,session,peer];
+  assert.ok(a.partner(session,{slug:'rue'}).includes('t4'),'A session trades with the session wearing it');
+  assert.equal(a.partner(session,{slug:'pip'}),'','A session does not trade with a companion borrowed from a workspace');
+  assert.equal(a.partner(session,{slug:'clove'}),'','A draw nobody is wearing is not a partner');
+  assert.equal(a.partner(bare,{slug:'bolt'}),'Second','A bare terminal trades with the workspace holding it');
+  assert.equal(a.partner(bare,{slug:'lumi'}),'','A bare terminal does not trade with a session');
+  a.rows=[bare,session];a.change=mode=>{a.mode=mode};
+  a.putOn(bare,{slug:'bolt'},cx);
+  assert.equal(JSON.stringify(store['perch.workspaceRoles']),'[["s1","bolt"],["s2","pip"]]');
+  assert.equal(store['perch.roles'],undefined,'A workspace choice must not touch session roles');
+  a.putOn(session,{slug:'rue'},cx);
+  assert.equal(JSON.stringify(store['perch.roles']),'[["t1","clove"],["t2","rue"]]','Sessions save their own draws, not a borrowed companion');
+  assert.equal(JSON.stringify(store['perch.workspaceRoles']),'[["s1","bolt"],["s2","pip"]]');
+  delete api.shared;delete api.setShared;delete api.swap;delete a.change;a.rows=[];
+  console.log('Collection: a bare terminal changes its workspace companion, a session trades its own.');
+}
 
 const tree=JSON.parse(fs.readFileSync(process.argv[2]+'/layouts/perch.json','utf8'));
 const [strip,body]=tree.children, sidebar=body.children.find(n=>n.id==='sidebar'), inset=sidebar.children.find(n=>n.id==='mac-inset');

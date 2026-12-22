@@ -34,7 +34,7 @@ A [Herdr](https://herdr.dev/) layout for Windows, macOS and Linux. Follow a sess
 
 | 位置 | 用法 |
 | --- | --- |
-| Workspaces / AI Sessions | 工作区和会话分别洗牌分配，优先保留现有绑定。展开会话看子助手，点待确认的问题回终端回答。 |
+| Workspaces / AI Sessions | 工作区和会话分别洗牌分配，优先保留现有绑定。没开 AI 的终端显示所在工作区的伙伴，启动会话后换成会话自己的。展开会话看子助手，点待确认的问题回终端回答。 |
 | 会话收件箱 | 在线页展示 Herdr 状态和跳转。最近会话页可搜索本机 Claude、Codex 记录，查看时间线、计划与待办，二次确认后在原目录恢复会话。 |
 | Activity | 在五个场景间切换，点地面或用方向键移动伙伴，回车返回对应终端。Collection 可搜索、预览动作和更换伙伴。 |
 | 底栏 | 打开 Files、Changes、Review、Claude、Codex、系统文件管理器，或分别调整终端和收件箱的背景。项目命令可从命令面板搜索「栖木」。 |

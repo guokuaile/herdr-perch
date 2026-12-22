@@ -49,7 +49,10 @@ function title(tab, l) {
   const telling = live && live !== (l?.terminal ?? l?.address) && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== l?.program?.key;
   return (tab.name === prog || !tab.named) && telling ? live : tab.name;
 }
-const RANK = { blocked: 4, working: 3, idle: 2, done: 1 };
+// Section order in the priority view, top first: what waits on you, then what's still running.
+const RANK = { blocked: 4, done: 3, idle: 2, working: 1 };
+// The one state a folded group or helper count shows.
+const SIGNAL = { blocked: 4, working: 3, idle: 2, done: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
 // blocked. It's never done: it reports to its parent, and the parent's done is the news.
 // A kept sub-agent (one with a pane) is in agents() too: it keeps its own status, done included.
@@ -63,8 +66,15 @@ const SORTS = [
   { id: "grouped", label: "Workspace", icon: "layers" },
 ];
 const sortOf = () => SORTS.find((s) => s.id === shared("perch.agents.sort")) ?? SORTS[0];
-const SECTION = { 4: "Needs input", 3: "Working", 2: "Idle", 1: "Done" };
-const SECTION_STATUS = { 4: "blocked", 3: "working", 2: "idle", 1: "done" };
+const SECTION = { 4: "Needs input", 3: "Done", 2: "Idle", 1: "Working" };
+const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "idle", 1: "working" };
+// Where a family sits. A helper still working or needing input places its parent, unless the
+// parent needs input itself: a parent's done isn't the end of the turn while a helper works.
+// A helper's done is its own row's news and moves nothing.
+const familyRank = (own, kids) => {
+  const active = Math.max(0, ...kids.map((s) => (s === "working" || s === "blocked" ? RANK[s] : 0)));
+  return active && own !== RANK.blocked ? active : own;
+};
 
 // Extract only a prompt near the bottom. Never persist the screen or send a reply.
 function question(text) {
@@ -325,9 +335,7 @@ export default class Agents extends View {
     const tabCounts = new Map();
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     const byPriority = sort.id === "priority";
-    // A helper's done is its own row's news: it doesn't pull a working parent out of Working.
-    const kidRank = (k) => { const s = kidStatus(k, this.listed); return s === "working" || s === "blocked" ? RANK[s] : 0; };
-    const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => kidRank(s.t)))]));
+    const urgency = new Map(list.map((a) => [a.address, familyRank(this.rank(a), this.tree(all, a.address).map((s) => kidStatus(s.t, this.listed)))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
     const pinned = list.filter((a) => a.pinned);
@@ -354,7 +362,7 @@ export default class Agents extends View {
     // The fold chevron; folded, the count too, colored by the most urgent one.
     const fold = (a, subs) => {
       const sts = subs.map((s) => kidStatus(s.t, this.listed));
-      const top = sts.reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
+      const top = sts.reduce((m, s) => ((SIGNAL[s] ?? 0) > (SIGNAL[m] ?? 0) ? s : m), null);
       const open = !this.folded.has(a.address);
       return div()
         .id(`fold-${a.address}`)
@@ -499,7 +507,7 @@ export default class Agents extends View {
     // A group's header; it folds the group. Folded, it says how many and the most urgent state.
     const header = (g) => {
       const open = !this.folded.has(g.id);
-      const top = g.members.reduce((m, a) => ((RANK[a.status] ?? 0) > (RANK[m] ?? 0) ? a.status : m), null);
+      const top = g.members.reduce((m, a) => ((SIGNAL[a.status] ?? 0) > (SIGNAL[m] ?? 0) ? a.status : m), null);
       return h_flex()
         .id(g.id)
         .px(8)

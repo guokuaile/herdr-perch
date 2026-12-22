@@ -27,7 +27,7 @@ const shell = {...agent,address:'t3',pane:'p3',shell:true,status:'idle'};
 const rows=[agent,other,shell];
 const focus={agent:'t1',pane:'p2'};
 const handlers=new Map(), pics=[];
-let saved, overlay, remaining, writes=0, deckWrites=0;
+let saved, overlay, remaining, writes=0, deckWrites=0, spaceRoles=[];
 const fills=new WeakMap();
 function element(){
   let id;
@@ -43,14 +43,14 @@ function element(){
 const pic = src=>{pics.push(src);return element()};
 const host={...model,Launcher:class{},View:class{},div:element,h_flex:element,image:pic,svg:pic,
   theme:()=>({}),layout:()=>tree,checking:()=>false,focused:()=>focus,openOverlay:s=>{overlay=s},
-  shared:k=>{if(k==='perch.roles.remaining')return remaining;if(k==='perch.workspaceRoles')return [];
+  shared:k=>{if(k==='perch.roles.remaining')return remaining;if(k==='perch.workspaceRoles')return spaceRoles;
     assert.equal(k,'perch.roles');return saved},
   setShared:(k,v)=>{if(k==='perch.roles.remaining'){deckWrites++;remaining=v;return}
     assert.equal(k,'perch.roles');writes++;saved=v},crew:()=>rows.map(r=>({...r}))};
 let jumped;
 const hero=vm.runInNewContext(mod('perch')+'\ncompanion',{...host,jump:a=>{jumped=a.address}});
 const {portrait,icon,SECTION}=vm.runInNewContext(mod('perch-agents')+'\n;({portrait,icon,SECTION})',{...host});
-assert.deepEqual(Array.from(Object.values(SECTION)),['Done','Idle','Working','Needs input']);
+assert.deepEqual(Array.from(Object.values(SECTION)),['Working','Idle','Done','Needs input']);
 function draw(){pics.length=0;handlers.clear();hero()}
 function slug(a){return new Map(saved).get(model.identity(a))}
 function check(a,pose){
@@ -81,6 +81,15 @@ const live=host.crew();model.assignments(live,saved);
 saved=model.swap(live,live.find(a=>a.address==='t1'),model.bySlug.get(second));
 check(agent,7);assert.equal(slug(agent),second);assert.equal(slug(other),first);
 sidebar.size.px=76;focus.pane='p3';check(shell,0);
+// A terminal without an agent wears its workspace's companion; a session keeps its own draw.
+const guest=[...model.bySlug.keys()].find(s=>![slug(agent),slug(other),slug(shell)].includes(s));
+const kept=JSON.stringify(saved),written=writes;
+spaceRoles=[['s',guest]];
+draw();assert.deepEqual(pics,['mods/perch/pets/'+guest+'/0.webp'],'The bare terminal shows the workspace companion');
+focus.pane='p1';draw();assert.deepEqual(pics,['mods/perch/pets/'+slug(agent)+'/7.webp'],'A session keeps its own companion');
+assert.equal(JSON.stringify(saved),kept,'Borrowing must not rewrite saved session roles');assert.equal(writes,written);
+spaceRoles=[['s','no-such-role']];focus.pane='p3';check(shell,0);
+spaceRoles=[];
 focus.pane=null;draw();assert.equal(pics.length,0);assert.equal(handlers.size,0);
 for (const unsafe of [null,'../outside','dir/file']){
   pics.length=0;portrait(new Map([[model.identity(agent),unsafe]]),agent,22,{});

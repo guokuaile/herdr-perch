@@ -5,18 +5,27 @@ const shell={window:()=>({platform:process.platform==="win32"?"windows":"linux"}
 readTextFile:async p=>{if(!fs.existsSync(p))return null;if(fs.statSync(p).size>1048576)throw Error("Text file exceeds 1 MiB");return fs.readFileSync(p,"utf8")}};
 const local=new Map();
 const api={...shell,props:()=>({}),checking:()=>false,window:()=>({visible:true}),localStorage:{getItem:k=>local.get(k),setItem:(k,v)=>local.set(k,v),removeItem:k=>local.delete(k)}};
-const {Agents,question}=vm.runInNewContext(read('perch-agents/main')+'\n;({Agents,question})',api);
+const {Agents,question,RANK,SIGNAL,SECTION,SECTION_STATUS,familyRank}=vm.runInNewContext(read('perch-agents/main')+'\n;({Agents,question,RANK,SIGNAL,SECTION,SECTION_STATUS,familyRank})',api);
+assert.deepEqual(Object.keys(SIGNAL).sort((a,b)=>SIGNAL[b]-SIGNAL[a]),['blocked','working','idle','done'],
+  'A folded group shows running work before idle or finished sessions');
+for(const [own,kids,place] of [['done',['working'],'working'],['done',['working','blocked'],'blocked'],['done',['done'],'done'],['done',[],'done'],
+  ['idle',['working'],'working'],['idle',['done'],'idle'],['working',['done'],'working'],['working',['blocked'],'blocked'],['blocked',['working'],'blocked']]){
+  assert.equal(familyRank(RANK[own],kids),RANK[place],own+' parent with '+(kids.join('+')||'no')+' helpers belongs in '+place);
+}
+assert.deepEqual(Object.keys(RANK).sort((a,b)=>RANK[b]-RANK[a]).map(s=>[s,SECTION_STATUS[RANK[s]],SECTION[RANK[s]]]),
+  [['blocked','blocked','Needs input'],['done','done','Done'],['idle','idle','Idle'],['working','working','Working']],
+  'Priority sections run Needs input, Done, Idle, Working');
 const view=new Agents(),cx={timer:{every(){},after(){}},notify(){}};
 view.init({},cx);
 assert.deepEqual([...view.folded],[],'All groups including Done should be expanded by default');
 const item={address:'t1',pane:'p1',status:'working',since:1};
-for(const [state,t,rank] of [['working',1,3],['done',2,1],['idle',2,1],['working',3,3],['blocked',4,4],['working',5,3],['idle',6,1],['idle',7,2]]){
+for(const [state,t,rank] of [['working',1,1],['done',2,3],['idle',2,3],['working',3,1],['blocked',4,4],['working',5,1],['idle',6,3],['idle',7,2]]){
   item.status=state;item.since=t;view.track([item],t);assert.equal(view.rank(item),rank);
 }
-assert.equal(view.folded.has('sec-1'),false);
-view.folded.add('sec-1');
+assert.equal(view.folded.has('sec-3'),false);
+view.folded.add('sec-3');
 view.track([{...item,status:'done',since:12}],12);
-assert.equal(view.folded.has('sec-1'),true,'A manual collapse must be respected');
+assert.equal(view.folded.has('sec-3'),true,'A manual collapse must be respected');
 assert.equal(question("old?\n是否运行回归测试？\n❯ 1. 是\n2. 取消"),"是否运行回归测试？");
 assert.equal(question("allow API_KEY=value?"),"");
 assert.equal(question("Would you like to run the following command?\n$ swift build\n❯ 1. Yes"),"Allow swift build?");

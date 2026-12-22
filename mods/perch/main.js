@@ -6,7 +6,7 @@ import {Desk} from "./desk.js";
 import {crew,jump} from "./crew.js";
 import roles from "./roles.js";
 import Workspaces from "./workspaces.js";
-import {scenes,labels,moves,groups,groupName,petName,matches,bindRoles,swap,pose} from "./model.js";
+import {scenes,labels,moves,groups,groupName,petName,matches,bindRoles,bySlug,swap,pose} from "./model.js";
 import {pageSize,sync,advance,freeze,steer,at} from "./paths.js";
 
 const landNames={lantern:"Lantern Walk",crown:"Windmill Keep",aurora:"Aurora Fields",neon:"Neon Roof",vale:"Ember Hills"};
@@ -67,8 +67,17 @@ function sky(key,w,h,zoom){
   return fx;
 }
 // The sidebar and the gallery use the same per-pane assignments, even before the first visit.
+// A terminal without an agent has no session row to match, so it wears its workspace's
+// companion. Its own draw stays saved for the session it may start.
 function bindCompanions(rows) {
-  return bindRoles(rows,false,shared,checking()?null:setShared);
+  const bound=bindRoles(rows,false,shared,checking()?null:setShared);
+  const saved=shared("perch.workspaceRoles");
+  const spaces=new Map(Array.isArray(saved)?saved.filter(Array.isArray):[]);
+  for(const a of rows){
+    const pet=a.shell&&bySlug.get(spaces.get(a.space));
+    if(pet){a.own=a.pet;a.pet=pet}
+  }
+  return bound;
 }
 
 function companion(limit=100) {
@@ -468,7 +477,7 @@ export default class Perch extends Launcher {
       .child(words((page+1)+" / "+pages,12,t.muted))
       .child(chip("next","Next ›",(_e,cx)=>{this.offset=(page+1)%pages;cx.notify()})));
     const identity=selected.slug===current?.pet.slug;
-    const owner=this.rows.find(a=>a.pet.slug===selected.slug);
+    const partner=current&&!identity?this.partner(current,selected):"";
     const action=this.manual??(identity?pose(current):0);
     const size=Math.min(200,Math.max(90,(h-400)*.58));
     const panel=v_flex().id("preview").overflow_y_scrollbar().flex_none().w(detailW).rounded(13)
@@ -479,13 +488,34 @@ export default class Perch extends Launcher {
       chip("motion-"+(i+j),name,(_e,cx)=>{this.manual=i+j;cx.notify()},action===i+j).px(3).flex_1())));
     if(current){
       panel.child(words(caption(current),12,t.muted).truncate());
-      panel.child(chip("apply",identity?"Back to scene":owner?"Swap companions":"Choose companion",(_e,cx)=>this.putOn(current,selected,cx),true).h(29));
-      if(owner&&!identity)panel.child(words("Paired with "+caption(owner),12,t.muted).truncate());
+      panel.child(chip("apply",identity?"Back to scene":partner?"Swap companions":"Choose companion",(_e,cx)=>this.putOn(current,selected,cx),true).h(29));
+      if(partner)panel.child(words("Paired with "+partner,12,t.muted).truncate());
     }
     return h_flex().flex_1().w_full().min_h(0).items_stretch().p(narrow?8:12).gap(narrow?8:12).bg(t.perchPaper||t.background).child(holder).child(panel);
   }
+  // Who trades places when `current` takes `pet`: only a holder in the same list, a session for a
+  // session and a workspace for a terminal without an agent. Anyone else keeps wearing it.
+  partner(current,pet){
+    if(!current.own){
+      const other=this.rows.find(a=>a!==current&&!a.own&&a.pet.slug===pet.slug);
+      return other?caption(other):"";
+    }
+    const held=shared("perch.workspaceRoles").filter(Array.isArray).find(e=>e[1]===pet.slug&&e[0]!==current.space);
+    return held?this.rows.find(a=>a.space===held[0])?.space_name||"another workspace":"";
+  }
   putOn(current,pet,cx){
-    this.schema=swap(this.rows,current,pet);setShared("perch.roles",this.schema);
+    if(current.own){
+      // A terminal without an agent wears its workspace's companion: choosing one changes the workspace's.
+      const spaces=shared("perch.workspaceRoles").filter(Array.isArray).map(e=>[...e]);
+      const mine=spaces.find(e=>e[0]===current.space),other=spaces.find(e=>e[1]===pet.slug);
+      if(other)other[1]=mine[1];
+      mine[1]=pet.slug;
+      setShared("perch.workspaceRoles",spaces);
+    }else{
+      // Sessions trade their own draws, not a companion borrowed from a workspace.
+      for(const a of this.rows)if(a.own)a.pet=a.own;
+      this.schema=swap(this.rows,current,pet);setShared("perch.roles",this.schema);
+    }
     this.change("world",cx);
   }
   render(){

@@ -342,11 +342,11 @@
                       },
                       "border": {
                         "width": 0.5,
-                        "color": "border"
+                        "color": "perchSplit"
                       },
                       "focus": {
                         "width": 0.5,
-                        "color": "border"
+                        "color": "perchSplit"
                       },
                       "focus_lone": false,
                       "veil": 0.05000000074505806,

@@ -21,6 +21,23 @@ for (const dir of installed) {
 }
 assert.equal(installed.size,5);
 for (const name of Object.values(layout.theme)) assert(read('themes/'+name+'.json').colors.perchPaper);
+// The line between split panes must stand out from the terminal background in both themes,
+// solid or under glass (3:1, WCAG 1.4.11).
+const node=(n,id)=>n.id===id?n:(n.children||[]).map(c=>node(c,id)).find(Boolean);
+const luminance=hex=>[1,3,5].reduce((sum,at,i)=>{
+  const c=parseInt(hex.slice(at,at+2),16)/255;
+  return sum+[.2126,.7152,.0722][i]*(c<=.04045?c/12.92:((c+.055)/1.055)**2.4);
+},0);
+const frame=node(layout,'main').content.pane;
+const glass=fs.readFileSync(mod+'/launch.js','utf8').match(/dark\?"(#[0-9a-f]{6})00":"(#[0-9a-f]{6})00"/);
+for (const [mode,name] of Object.entries(layout.theme)) for (const edge of [frame.border,frame.focus]) {
+  const theme=read('themes/'+name+'.json'), line=theme.colors[edge.color];
+  assert.match(line??'',/^#[0-9a-f]{6}$/,name+' must define '+edge.color);
+  for (const paper of [theme.background,glass[mode==='dark'?1:2]]) {
+    const [light,dark]=[luminance(line),luminance(paper)].sort((a,b)=>b-a);
+    assert((light+.05)/(dark+.05)>=3,name+' split line is too faint: '+line+' on '+paper);
+  }
+}
 for (const name of [layout.preview,'preview.png','images/activity.png','images/inbox.png','images/collection.png']) {
   const img=fs.readFileSync(path.join(root,name));
   assert.equal(img.readUInt32BE(0),0x89504e47);
