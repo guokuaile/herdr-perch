@@ -5,6 +5,9 @@ const tree = JSON.parse(fs.readFileSync(root + '/layouts/perch.json'));
 const mod = name => fs.readFileSync(root + '/mods/'+name+'/main.js','utf8')
   .replace(/^import .*;$/gm,'').replace(/^export default class /gm,'class ');
 const model = require(root + '/mods/perch/model.js');
+const {act,begin} = require(root + '/mods/perch/act.js');
+const fresh=()=>({seen:new Map(),due:0});
+let stage=fresh();
 const sidebar = tree.children.find(v=>v.id==='body').children.find(v=>v.id==='sidebar');
 assert.equal(sidebar.background,'chrome');
 assert.equal(sidebar.children.find(v=>v.id==='mac-inset').background,undefined);
@@ -20,7 +23,7 @@ assert.equal(block.type,'block');
 assert.equal(block.content.mod,'perch');
 assert.equal(block.content.props.companion,true);
 assert.equal(sidebar.children.find(v=>v.id==='lists').children[1].content.mod,'perch-agents');
-assert.ok(mod('perch').includes('this.workspaces.render(companion)'));
+assert.ok(mod('perch').includes('this.workspaces.render(limit=>companion(limit,this.stage))'));
 const agent = {address:'t1',pane:'p1',space:'s',tab:'tab',status:'working',program:{icon:'codex.png'}};
 const other = {...agent,address:'t2',pane:'p2',status:'blocked',program:{icon:'claude.svg',tint:true}};
 const shell = {...agent,address:'t3',pane:'p3',shell:true,status:'idle'};
@@ -41,7 +44,7 @@ function element(){
   return view;
 }
 const pic = src=>{pics.push(src);return element()};
-const host={...model,Launcher:class{},View:class{},div:element,h_flex:element,image:pic,svg:pic,
+const host={...model,act,begin,Launcher:class{},View:class{},div:element,h_flex:element,image:pic,svg:pic,
   theme:()=>({}),layout:()=>tree,checking:()=>false,focused:()=>focus,openOverlay:s=>{overlay=s},
   shared:k=>{if(k==='perch.roles.remaining')return remaining;if(k==='perch.workspaceRoles')return spaceRoles;
     assert.equal(k,'perch.roles');return saved},
@@ -51,20 +54,20 @@ let jumped;
 const hero=vm.runInNewContext(mod('perch')+'\ncompanion',{...host,jump:a=>{jumped=a.address}});
 const {portrait,icon,SECTION}=vm.runInNewContext(mod('perch-agents')+'\n;({portrait,icon,SECTION})',{...host});
 assert.deepEqual(Array.from(Object.values(SECTION)),['Working','Idle','Done','Needs input']);
-function draw(){pics.length=0;handlers.clear();hero()}
+function draw(){pics.length=0;handlers.clear();stage=fresh();hero(undefined,stage)}
 function slug(a){return new Map(saved).get(model.identity(a))}
 function check(a,pose){
   draw();assert.deepEqual(pics,['mods/perch/pets/'+slug(a)+'/'+pose+'.webp']);
   assert.ok(fs.existsSync(root+'/'+pics[0]));
   pics.length=0;
-  portrait(new Map(saved),a,28,{});
+  portrait(new Map(saved),a,28,{},fresh());
   assert.ok(pics.includes('mods/perch/pets/'+slug(a)+'/'+pose+'.webp'));
   assert.equal(pics.length,1);
   const logo=a.program.icon.startsWith("codex")?"codex":"claude";
   icon(a.program,18,"#222");
   assert.equal(pics.at(-1),"icons/"+logo+".svg");
   assert(fs.readFileSync(appHome+"/"+pics.at(-1),"utf8").includes("<path"));
-  pics.length=0;portrait(new Map(saved),a,21,{});
+  pics.length=0;portrait(new Map(saved),a,21,{},fresh());
   assert.ok(pics.includes("icons/"+logo+".svg"));
 }
 check(other,6); check(other,6);
@@ -92,7 +95,7 @@ spaceRoles=[['s','no-such-role']];focus.pane='p3';check(shell,0);
 spaceRoles=[];
 focus.pane=null;draw();assert.equal(pics.length,0);assert.equal(handlers.size,0);
 for (const unsafe of [null,'../outside','dir/file']){
-  pics.length=0;portrait(new Map([[model.identity(agent),unsafe]]),agent,22,{});
+  pics.length=0;portrait(new Map([[model.identity(agent),unsafe]]),agent,22,{},fresh());
   assert.deepEqual(pics,['icons/codex.svg']);
 }
 console.log('Sidebar: focused pane over stale agent, gallery target, swap, badges, reorder, shell, missing focus, unsafe slugs and stable renders OK');
@@ -138,12 +141,25 @@ assert.ok(companionLimit(410,12,true)>=companionLimit(410,12,false));
 assert.equal(companionLimit(760,12,false),100);
 assert.equal(companionLimit(140,50,false),44);
 list.pets=new Map(batch.map(w=>[w.id,w.pet]));
+// A change of state is not shown at once: the running loop finishes first, and a redraw is asked for.
+{
+ const held=fresh(), a={...agent,pet:model.bySlug.get(slug(agent))};
+ pics.length=0;portrait(new Map(saved),{...a,status:'working'},21,{},held);
+ portrait(new Map(saved),{...a,status:'done'},21,{},held);
+ assert.deepEqual(pics.filter(p=>p.startsWith('mods/perch/pets/')),Array(2).fill('mods/perch/pets/'+a.pet.slug+'/7.webp'),'The Work loop finishes before Jump');
+ assert.ok(held.due>Date.now()&&held.due<Date.now()+2000);
+ list.stage=fresh();pics.length=0;
+ list.avatar({...batch[0],status:'working'},{},27);list.avatar({...batch[0],status:'blocked'},{},27);
+ assert.deepEqual(pics,Array(2).fill('mods/perch/pets/'+batch[0].pet.slug+'/7.webp'));
+ assert.ok(list.stage.due>Date.now());
+}
 for(const status of ['idle','working','blocked','done']){
  const w={...batch[0],status};
  const a={...agent,status,pet:model.bySlug.get(slug(agent))};
- const key=model.pose(a);
- for(const [avatar,draw] of [[w.pet,()=>list.avatar(w,{},27)],[w.pet,()=>list.avatar(w,{},22)],
-   [a.pet,()=>portrait(new Map(saved),a,21,{})],[a.pet,()=>sprite(a)]]){
+ // The lists show each state's resting move at first sight; the scene keeps its own poses.
+ const resting={idle:0,working:7,blocked:6,done:0}[status];
+ for(const [avatar,draw,key] of [[w.pet,()=>{list.stage=fresh();return list.avatar(w,{},27)},resting],[w.pet,()=>{list.stage=fresh();return list.avatar(w,{},22)},resting],
+   [a.pet,()=>portrait(new Map(saved),a,21,{},fresh()),resting],[a.pet,()=>sprite(a),model.pose(a)]]){
    pics.length=0;draw();
    const asset='mods/perch/pets/'+avatar.slug+'/'+key+'.webp';
    assert.ok(pics.includes(asset),asset);

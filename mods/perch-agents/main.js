@@ -4,6 +4,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { checking, hc, agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { act, begin } from "./act.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -114,15 +115,15 @@ function icon(p, size, color) {
 }
 
 // Match the full Perch identity. A renamed tab or a re-sorted list must not move the portrait.
-function portrait(roles, agent, size, t) {
+function portrait(roles, agent, size, t, stage, id = agent.address) {
   const slug = roles.get(JSON.stringify([agent.space, agent.tab, agent.pane || "", agent.address]));
   if (typeof slug !== "string" || !/^[a-zA-Z0-9_-]+$/.test(slug)) return icon(agent.program, 16, t.foreground);
   const badge = size <= 22 ? icon(agent.program, 11, t.foreground) : null;
   // Herdr isolates mods. Match the Perch status clips without a redraw timer.
-  const clip = agent.status === "working" ? 7 : agent.status === "blocked" ? 6 : agent.status === "done" ? 4 : 0;
+  const shown = act(stage, id, slug, undefined, agent.status, undefined, Date.now());
   const width = Math.round(size * 12 / 13);
   return div().relative().w(width + 3).h(size).flex_none()
-    .child(image("mods/perch/pets/" + slug + "/" + clip + ".webp").w(width).h(size))
+    .child(image("mods/perch/pets/" + slug + "/" + shown.clip + ".webp").id("clip-" + shown.key).w(width).h(size))
     .when(Boolean(badge), el => el.child(h_flex().absolute().right(0).bottom(0).size(12).rounded(6)
       .items_center().justify_center().bg(t.chrome).child(badge)));
 }
@@ -130,6 +131,12 @@ function portrait(roles, agent, size, t) {
 export default class Agents extends View {
   init(_props, cx) {
     if (props()?.sortMenu) return;
+    // Each portrait's current move; redraw only when one is due to change.
+    this.stage = { seen: new Map(), due: 0 };
+    if (!checking()) this.stageClock = cx.timer.every(50, (cx) => {
+      const due = this.stage.due;
+      if (due && Date.now() >= due && window()?.visible) { this.stage.due = 0; cx.notify(); }
+    });
     this.folded = new Set();
     this.asks = new Map();
     // Each agent's last state and when it changed (ms), kept across restarts.
@@ -142,7 +149,7 @@ export default class Agents extends View {
     if (!checking()) this.refresh = cx.timer.every(30000, (cx) => cx.notify());
   }
 
-  close() { this.refresh?.cancel(); }
+  close() { this.refresh?.cancel(); this.stageClock?.cancel(); }
 
   // A viewed result can become idle without a new timestamp. Keep its Done grouping.
   track(list, now) {
@@ -313,6 +320,7 @@ export default class Agents extends View {
   render(cx) {
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
+    begin(this.stage);
     const collapsed = narrow();
     const sort = sortOf();
     let list = agents();
@@ -353,7 +361,10 @@ export default class Agents extends View {
         const blocked = status === "blocked";
         if (this.folded.has(a.address) && !blocked) continue;
         const agent = byAddress.get(sub.t.address) || { ...sub.t, status, space: a.space, tab: a.tab };
-        entries.push(this.subRow(t, sub, shown, byPriority, portrait(roles, agent, 22, t)));
+        // A helper that failed plays Fail once; its row still sits with the ones needing input.
+        // Its own stage entry: the same terminal may also have a row of its own in another state.
+        const pictured = sub.t.status === "error" ? { ...agent, status: "error" } : agent;
+        entries.push(this.subRow(t, sub, shown, byPriority, portrait(roles, pictured, 22, t, this.stage, "sub:" + agent.address)));
         if (blocked) entries.push(this.askRow(t, sub.t.address));
       }
       return entries;
@@ -404,7 +415,7 @@ export default class Agents extends View {
     }
 
     const row = (a, i, subs = []) => {
-      const pic = portrait(roles, a, collapsed ? 21 : 28, t);
+      const pic = portrait(roles, a, collapsed ? 21 : 28, t, this.stage);
       const more = detail.get(a.address);
       const directory = directories.get(a.address) || folders.get(a.space);
       const tip = [...new Set([a.space_name, directory, a.pane_name, more, a.title, a.program?.name].filter(Boolean))].join("\n");

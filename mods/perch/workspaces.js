@@ -3,7 +3,8 @@
 import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { checking, settings, spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
-import { pose, bindRoles } from "./model.js";
+import { bindRoles } from "./model.js";
+import { act } from "./act.js";
 
 const HEADER = 31, BOTTOM = 10;
 function companionLimit(height, count, compact) {
@@ -478,7 +479,8 @@ export default class Workspaces {
 
   avatar(w, t, h) {
     const pet = this.pets.get(w.id);
-    if (pet) return image("mods/perch/pets/" + pet.slug + "/" + pose(w) + ".webp")
+    const shown = pet && act(this.stage, "space:" + w.id, pet.slug, undefined, w.status, undefined, Date.now());
+    if (pet) return image("mods/perch/pets/" + pet.slug + "/" + shown.clip + ".webp").id("clip-" + shown.key)
       .w(Math.round(h * 12 / 13)).h(h).flex_none();
     const color = shared("perch.space.colors")?.[w.id] ?? "ansi6";
     const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);

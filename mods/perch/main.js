@@ -8,6 +8,7 @@ import roles from "./roles.js";
 import Workspaces from "./workspaces.js";
 import {scenes,labels,moves,groups,groupName,petName,matches,bindRoles,bySlug,swap,pose} from "./model.js";
 import {pageSize,sync,advance,freeze,steer,at} from "./paths.js";
+import {act,begin} from "./act.js";
 
 const landNames={lantern:"Lantern Walk",crown:"Windmill Keep",aurora:"Aurora Fields",neon:"Neon Roof",vale:"Ember Hills"};
 const ink=()=>theme().foreground;
@@ -80,7 +81,7 @@ function bindCompanions(rows) {
   return bound;
 }
 
-function companion(limit=100) {
+function companion(limit=100,stage) {
   const rows=crew(), focus=focused();
   bindCompanions(rows);
   const current=rows.find(a=>a.pane&&a.pane===focus?.pane);
@@ -112,10 +113,11 @@ function companion(limit=100) {
     const size=main?width:Math.floor(width*.63);
     const tip=[petName(a.pet),main?app(a):title(a),status(a),main?"Open collection":a.pane?"Focus pane":"Preview agent"].join(" · ");
     const y=h-size*1.08-4;
+    const shown=act(stage,a.address,a.pet.slug,undefined,a.status,undefined,Date.now());
     const cell=clickable(main?"perch-companion":"partner-"+a.address,tip,()=>main?show(a):jump(a))
       .tooltip(tip).relative().w(size).h(h).flex_none()
       .child(place(size*.16,y+size*.96,size*.68,size*.09).rounded(20).bg("#0b12232b"))
-      .child(place(0,y,size,size*1.08).child(art(a.pet,pose(a)).size_full()));
+      .child(place(0,y,size,size*1.08).child(art(a.pet,shown.clip).id("clip-"+shown.key).size_full()));
     if(a.status==="blocked"||(main&&!visible.length&&helpers.some(k=>k.status==="blocked"))){
       cell.child(bubble(size-23,Math.max(0,y-4),true));
     }else if(a.status==="done")cell.child(bubble(size-23,Math.max(0,y-4),false));
@@ -162,6 +164,12 @@ export default class Perch extends Launcher {
     if(props()?.companion){
       this.workspaces=new Workspaces();
       this.workspaces.init(_props,cx);
+      // Each companion's current move, shared with the workspace rows; the clock redraws when one is due.
+      this.stage=this.workspaces.stage={seen:new Map(),due:0};
+      if(!checking())this.stageClock=cx.timer.every(50,cx=>{
+        const due=this.stage.due;
+        if(due&&Date.now()>=due&&window()?.visible){this.stage.due=0;cx.notify()}
+      });
       return;
     }
     this.overlay=props()?.strip?null:props()?.overlay;
@@ -178,6 +186,8 @@ export default class Perch extends Launcher {
     // The native callback reports window pixels and does not fire for zoom alone.
     this.width=1220;this.height=780;this.w=1220;this.h=620;
     this.mode=props()?.gallery?"gallery":"world";this.selected=props()?.selected;
+    // Opened straight into the collection from the terminal: a choice goes back there, not to the scenes.
+    this.direct=Boolean(props()?.gallery);
     this.actors=[];this.rows=[];this.page=0;
     this.schema=shared("perch.roles")||[];
     const key=shared("perch.scene");
@@ -209,6 +219,7 @@ export default class Perch extends Launcher {
   }
   close(){
     this.headerClock?.cancel();
+    this.stageClock?.cancel();
     this.wakeup?.cancel();
     this.desk?.close();
   }
@@ -220,6 +231,7 @@ export default class Perch extends Launcher {
   }
   change(mode,cx){
     if(mode==="terminal"){this.back();return}
+    if(mode!=="gallery")this.direct=false;
     if(mode==="desk"){
       this.desk.selected=this.selected;
       this.desk.go(true,cx);
@@ -488,7 +500,7 @@ export default class Perch extends Launcher {
       chip("motion-"+(i+j),name,(_e,cx)=>{this.manual=i+j;cx.notify()},action===i+j).px(3).flex_1())));
     if(current){
       panel.child(words(caption(current),12,t.muted).truncate());
-      panel.child(chip("apply",identity?"Back to scene":partner?"Swap companions":"Choose companion",(_e,cx)=>this.putOn(current,selected,cx),true).h(29));
+      panel.child(chip("apply",identity?(this.direct?"Back to terminal":"Back to scene"):partner?"Swap companions":"Choose companion",(_e,cx)=>this.putOn(current,selected,cx),true).h(29));
       if(partner)panel.child(words("Paired with "+partner,12,t.muted).truncate());
     }
     return h_flex().flex_1().w_full().min_h(0).items_stretch().p(narrow?8:12).gap(narrow?8:12).bg(t.perchPaper||t.background).child(holder).child(panel);
@@ -516,10 +528,13 @@ export default class Perch extends Launcher {
       for(const a of this.rows)if(a.own)a.pet=a.own;
       this.schema=swap(this.rows,current,pet);setShared("perch.roles",this.schema);
     }
-    this.change("world",cx);
+    if(this.direct)this.back();else this.change("world",cx);
   }
   render(){
-    if(this.workspaces)return this.workspaces.render(companion);
+    if(this.workspaces){
+      begin(this.stage);
+      return this.workspaces.render(limit=>companion(limit,this.stage));
+    }
     if(props()?.pane)return this.splitHeader(props().pane);
     if(props()?.quick)return this.projectMenu();
     if(props()?.wall)return this.wallPicker();

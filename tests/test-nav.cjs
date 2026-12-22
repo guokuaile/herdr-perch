@@ -48,7 +48,18 @@ console.log('Perch handlers: terminal → inbox → activity, scene ↔ gallery,
   assert.equal(a.partner(session,{slug:'clove'}),'','A draw nobody is wearing is not a partner');
   assert.equal(a.partner(bare,{slug:'bolt'}),'Second','A bare terminal trades with the workspace holding it');
   assert.equal(a.partner(bare,{slug:'lumi'}),'','A bare terminal does not trade with a session');
-  a.rows=[bare,session];a.change=mode=>{a.mode=mode};
+  // Opened from the terminal, the collection goes back there once a companion is chosen; reached
+  // from the scenes it returns to the scenes. Visiting the scenes on the way counts as the latter.
+  a.rows=[bare,session];
+  const wasMode=a.mode,wasBack=a.back;
+  a.direct=true;a.change("gallery",cx);assert.equal(a.direct,true);
+  a.change("world",cx);assert.equal(a.direct,false,'Leaving the collection for the scenes is remembered');
+  let left=0;a.back=()=>{left++};a.change=mode=>{a.mode=mode};
+  a.direct=true;a.mode="gallery";a.putOn(session,{slug:'ace'},cx);
+  assert.deepEqual([left,a.mode],[1,"gallery"],'A choice made from the terminal returns to the terminal');
+  a.direct=false;a.putOn(session,{slug:'ace'},cx);
+  assert.deepEqual([left,a.mode],[1,"world"],'A choice made from the scenes returns to the scenes');
+  a.back=wasBack;a.mode=wasMode;delete store['perch.roles'];
   a.putOn(bare,{slug:'bolt'},cx);
   assert.equal(JSON.stringify(store['perch.workspaceRoles']),'[["s1","bolt"],["s2","pip"]]');
   assert.equal(store['perch.roles'],undefined,'A workspace choice must not touch session roles');
