@@ -35,7 +35,7 @@ A [Herdr](https://herdr.dev/) layout for Windows, macOS and Linux. Follow a sess
 | 位置 | 用法 |
 | --- | --- |
 | Workspaces / AI Sessions | 工作区和会话分别洗牌分配，优先保留现有绑定。没开 AI 的终端显示所在工作区的伙伴，启动会话后换成会话自己的。展开会话看子助手，点待确认的问题回终端回答。 |
-| 会话收件箱 | 在线页展示 Herdr 状态和跳转。最近会话页可搜索本机 Claude、Codex 记录，查看时间线、计划与待办，二次确认后在原目录恢复会话。 |
+| 会话收件箱 | 在线页展示 Herdr 状态和跳转。最近会话页可搜索本机 Claude、Codex 记录，查看时间线、计划与待办，二次确认后在原目录恢复会话。不想留的会话点「删除会话」，按钮变成「确认删除，不能撤销」后再点一次才执行。还开着的会话不删，先退出再点。 |
 | Activity | 在五个场景间切换，点地面或用方向键移动伙伴，回车返回对应终端。Collection 可搜索、预览动作和更换伙伴，选定后回到打开它的地方：从终端点侧栏伙伴进来的回终端，从场景进来的回场景。侧栏和会话列表里的伙伴跟着会话做动作：工作时 Work，等你确认时先挥手再等待，完成时跳一下再回到待机，状态变化时等当前这遍动作播完再换。 |
 | 底栏 | 打开 Files、Changes、Review、Claude、Codex、系统文件管理器，或分别调整终端和收件箱的背景。项目命令可从命令面板搜索「栖木」。 |
 
@@ -47,9 +47,15 @@ A [Herdr](https://herdr.dev/) layout for Windows, macOS and Linux. Follow a sess
 
 ## 数据与权限
 
-- **会话内容**。在线页使用 Herdr 的工作区、窗格和会话状态。等待输入时会用 `hc read` 读取对应终端内容以提取问题，不自动发出回复。最近会话读取本机 `~/.claude` 下的历史、项目与任务，以及 `~/.codex/state_5.sqlite` 和 `~/.codex/sessions`。大文件按片段读取，记录可能不完整。在线会话和历史记录不会靠同名目录强行配对。
+- **会话内容**。在线页使用 Herdr 的工作区、窗格和会话状态。等待输入时会用 `hc read` 读取对应终端内容以提取问题，不自动发出回复。最近会话读取本机 `~/.claude` 下的历史、项目与任务，以及 `~/.codex/state_5.sqlite` 和 `~/.codex/sessions`。只有你两次点击确认「删除会话」时，才删除这一个会话的本机记录。大文件按片段读取，记录可能不完整。在线会话和历史记录不会靠同名目录强行配对。
 - **用量与文件**。用量来自本机 Codex 日志和可选的 Claude 状态栏缓存 `$TMPDIR/claude-agent-state/rate-limits.json`。显示跨会话的最近有效用量，超过 10 分钟标记为历史，超过 24 小时或已重置的窗口不显示。没有快照时保持空缺。文件链接经路径检查后打开本机现有文本，点击文章链接会打开外部浏览器。
 - **本机写入**。角色绑定、切换与显示偏好保存在 Herdr。待办写入应用目录的 `data/perch/desk-tasks-v1.json`。选择本机图片时会复制到 `backgrounds/`。壁纸和毛玻璃设置可能写入 `layouts/perch.json` 以及 `settings.json` 的 `layouts.perch` 区段。保留其他布局的键。
+- **删除会话**。由 `mods/perch/erase.py` 按下面三段执行，前一段没成功就不做后一段。没有回收站，不能撤销。
+  1. 只属于这个会话的数据。Claude 是 `~/.claude` 下的 `projects/<项目目录>/<会话号>/`、`file-history/<会话号>/`、`debug/<会话号>.txt`、`session-env/<会话号>/`、`tasks/<会话号>/`，以及 `tasks/` 和 `teams/` 里的 `session-<会话号前 8 位>/`（另有会话以同样 8 位开头时保留）。Codex 是 `~/.codex/shell_snapshots/<会话号>.*`，以及这个会话和它派出的子 agent 各自的 `generated_images/<会话号>/`（生成的图片，Codex 自己的删除不清它）。
+  2. 主记录。Claude 是 `projects/<项目目录>/<会话号>.jsonl`。Codex 交给它自己的 `codex delete --force`，连同它派出的子 agent 的记录，需要本机的 `codex` 带 `delete --force`。
+  3. 各会话共用的 `history.jsonl` 里属于这个会话的提示词。重写时对旁边的 `history.jsonl.erase.lock` 加系统文件锁，先写 `history.jsonl.erase.tmp` 再覆盖。锁文件是空文件，用完保留，临时文件用完即删。
+- **不删的数据与已知限制**。Claude 的 `paste-cache` 按内容命名，对不上会话，不删。服务端保留的数据不受影响。重写提示词历史的那一瞬间，如果别的会话正好追加了一行，这一行输入历史会丢，对话记录不受影响。Codex 会话是否还开着，macOS 与 Linux 上看有没有进程正打开着它的记录文件（`lsof`，没有时看 `/proc`），认得准；原生 Windows 上查不了，只看最近 10 秒有没有写过记录，所以一个开着但超过 10 秒没动静的 Codex 会话（闲着、在跑不出声的长命令或等审批）认不出来，会被删掉，删之前请先确认它已退出。删除失败时提示里带着系统给的原因。
+- **在终端里删除或重试**。运行 `python3 "<模块目录>/erase.py" <工具> <会话号>`，Windows 用 `py -3 "<模块目录>\erase.py" <工具> <会话号>`，没有 py 时把 `py -3` 换成 `python`。模块目录是 Herdr 配置目录下的 `mods/perch`，工具填 `claude` 或 `codex`。WSL 模式在发行版的终端里执行。这条命令没有二次确认，已经删掉的部分会跳过，可以重复运行。输出里 `ok` 为 `true` 且 `failed` 为空就是全部删完。
 - **程序与网络**。布局本身不向作者发送数据。工作区和 Review 使用 Git 与 Herdr Core，本机和已连接的远端都可能执行 Git 查询。手动重连已重建的远端机器会移除旧登记并重新添加。启动 CLI、打开链接、连接远端或执行项目脚本可能联网。仅在信任的工作区运行项目命令。
 
 本仓库只包含公开布局、主题、演示素材和测试。个人版的角色包、私有壁纸、辅助应用、会话数据、登录凭据和 AI 工具配置均不随仓库分发。素材及上游说明见 [NOTICE.md](NOTICE.md)。

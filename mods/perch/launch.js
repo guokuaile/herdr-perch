@@ -10,22 +10,30 @@ export function localPath(value) {
 }
 
 // Commands run in the WSL guest when enabled, but appHome() stays on the host.
-export async function runPython(script, ...args) {
-  let base = appHome();
-  if (window()?.platform === "windows" && settings().wsl) {
-    const path = await exec("wslpath", ["-u", base], {timeout:5000});
-    if (path.code !== 0 || !path.stdout.startsWith("/")) throw new Error("WSL 无法访问 Herdr 目录");
-    base = path.stdout.trimEnd();
-  }
-  const argv = ["-B", "-Es", "-X", "utf8", base + "/mods/perch/" + script, ...args];
-  const options = {timeout:14000};
+export async function guestHome() {
+  const base = appHome();
+  if (window()?.platform !== "windows" || nativeWindows()) return base;
+  const path = await exec("wslpath", ["-u", base], {timeout:5000});
+  if (path.code !== 0 || !path.stdout.startsWith("/")) throw new Error("WSL 无法访问 Herdr 目录");
+  return path.stdout.trimEnd();
+}
+// 原生 Windows 上最近一次跑通脚本的启动器，给用户的终端命令用同一个。
+let launcher = null;
+export const pythonLauncher = () => launcher;
+export async function runPython(script, arg, timeout = 14000) {
+  const argv = ["-B", "-Es", "-X", "utf8", await guestHome() + "/mods/perch/" + script, arg];
+  const options = {timeout};
   if (!nativeWindows()) return exec("python3", argv, options);
+  const ran = (name, out) => {
+    if (out.code === 0) launcher = name;
+    return out;
+  };
   try {
-    return await exec("py", ["-3", ...argv], options);
+    return ran("py -3", await exec("py", ["-3", ...argv], options));
   } catch (error) {
     // Only retry a missing launcher. Never repeat a command that started.
     if (!String(error).includes("cannot run py:")) throw error;
-    return exec("python", argv, options);
+    return ran("python", await exec("python", argv, options));
   }
 }
 

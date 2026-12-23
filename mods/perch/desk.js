@@ -1,8 +1,8 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { appHome, exec, readTextFile, writeTextFile, props, closeOverlay, run, spaces, window, settings, theme, layoutOptions, notify } from "herdr";
+import { appHome, home, exec, readTextFile, writeTextFile, props, closeOverlay, run, spaces, window, settings, theme, layoutOptions, notify } from "herdr";
 
-import { claudeArgs, codexArgs, deskImage, runPython, localPath, nativeWindows } from "./launch.js";
+import { claudeArgs, codexArgs, deskImage, guestHome, pythonLauncher, runPython, localPath, nativeWindows } from "./launch.js";
 import { pose } from "./model.js";
 const light={
   canvas:"#fcfcfc", paper:"#ffffff", rail:"#f5f5f7", field:"#ffffff",
@@ -61,6 +61,40 @@ async function sessionSnapshot(req) {
   if (out.code!==0) throw new Error("local reader exit "+out.code);
   return JSON.parse(out.stdout);
 }
+// 长于 erase.py 里两条 Codex 命令的期限之和（120 + 30 秒）。
+const ERASE_TIMEOUT=200000;
+const REFUSED={live:"会话还开着，先退出再删","no-codex":"没有找到带 delete 的 Codex 命令",
+  invalid:"这个会话的记录位置不对，没有删除",outside:"这个会话的记录位置不对，没有删除"};
+const PROMPTS={"not-regular":"历史文件不是普通文件",busy:"别的删除正在进行",changing:"历史文件一直在变",error:"写入失败"};
+async function eraseSession(provider,id) {
+  const run=await runPython("erase.py",JSON.stringify({provider,id}),ERASE_TIMEOUT);
+  // 脚本自己的失败写在应答里，退出码总是 0。非 0 就是没跑起来，原因在标准错误的最后一行。
+  if(run.code!==0)throw new Error(run.stderr?.trim().split("\n").pop()||"erase.py exit "+run.code);
+  const out=JSON.parse(run.stdout);
+  // 形状不对的应答不能当成删掉了，按没有运行成功处理。
+  if(typeof out?.ok!=="boolean"||!Array.isArray(out.failed)||!Array.isArray(out.children)
+      ||(out.refused?!REFUSED[out.refused]:!out.ok&&!out.failed.length))throw new Error("unexpected erase response");
+  return out;
+}
+// 给用户复制到终端里的命令：先逐条清子 agent，最后再运行一次 erase.py。
+async function eraseCommand(provider,id,children=[]) {
+  const native=nativeWindows(),wsl=window()?.platform==="windows"&&!native;
+  // WSL 起不来时也要给出命令，按默认的盘符挂载点推算。
+  const base=await guestHome().catch(()=>appHome().replace(/\\/g,"/").replace(/^([a-z]):/i,(_,d)=>"/mnt/"+d.toLowerCase()));
+  const script=base+"/mods/perch/erase.py";
+  // 子会话号可能取自文件名，不是会话号的不拼进命令。
+  const ids=children.filter(child=>/^[a-f0-9-]{36}$/i.test(child));
+  const lines=native?ids.map(child=>"codex delete --force "+child)
+    :ids.map(child=>'CODEX_HOME="'+(wsl?"$HOME":home())+'/.codex" codex delete --force '+child);
+  if(native&&ids.length)lines.unshift("set CODEX_HOME="+home().replace(/\//g,"\\")+"\\.codex");
+  const known=pythonLauncher();
+  // 一次都没跑通过就不知道哪个启动器可用。两种都给，重复执行是安全的。
+  const bins=!native?["python3"]:known?[known]:["py -3","python"];
+  for(const bin of bins)lines.push(bin+' "'+(native?script.replace(/\//g,"\\"):script)+'" '+provider+" "+id);
+  const where=(wsl?"在发行版的终端里执行":native&&ids.length?"在命令提示符（cmd）里依次执行":"在终端里执行")
+    +(bins.length>1?"（最后两行是同一条命令的两种写法，能运行一条就行）：":"：");
+  return {where,text:lines.join("\n")};
+}
 function contextLabel(d) {
   if (!d || d.context==null) return "";
   return d.window>0 ? Math.round(100*d.context/d.window)+"%" : qty(d.context)+" tokens";
@@ -87,7 +121,7 @@ export class Desk {
     this.open=!!open; this.hash=0; this.data={}; this.page="live"; this.state="all";
     this.query=""; this.part="timeline"; this.listing=true;
     this.search=InputState.new({placeholder:"搜索项目、会话或模型"});
-    this.search.on("change",(_e,cx)=>{this.query=this.search.value().trim().toLowerCase();cx.notify();
+    this.search.on("change",(_e,cx)=>{this.query=this.search.value().trim().toLowerCase();this.confirm=null;cx.notify();
       const query=this.query;
       this.debounce?.cancel();this.debounce=cx.timer.after(350,cx=>{if(query===this.query && this.open){if(this.page==="history")this.saved=this.current;this.refresh(cx,true);}});});
     this.edit=InputState.new({placeholder:"添加本地待办"});
@@ -139,12 +173,17 @@ export class Desk {
         this.data=parsed;
         this.stamp=Date.now();
         this.error=(parsed.issues||[]).join(" · ");
-        if(mode==="history" && !this.query)this.saved=parsed.detail?.key;
+        // 正在删的那一行先不改选别的：删完由 erase 选它的邻居。
+        if(mode==="history" && !this.query && !(this.erasing&&this.saved===this.erasing))this.saved=parsed.detail?.key;
       } catch(e) {
         if (sequence!==this.hash) return;
         this.data={}; this.error="本地会话读取失败，点刷新重试";
       } finally {
-        if (sequence===this.hash){this.busy=false;cx.notify();}
+        if (sequence===this.hash){
+          // 待确认只认原来的会话号，那一行不在了就作废。
+          if(this.confirm&&!this.data.history?.some(r=>this.confirm.endsWith(":"+r.key)))this.confirm=null;
+          this.busy=false;cx.notify();
+        }
       }
     });
   }
@@ -157,6 +196,57 @@ export class Desk {
     this.page=page; this.state="all"; this.confirm=null; this.listing=true;
     this.search.set_value(""); this.query="";
     this.refresh(cx,true);cx.notify();
+  }
+  now() {return Date.now();}
+  // 点两次才执行的按钮：第一次记下「动作:会话号」，按在它以外的任何地方都作废。
+  twice(id,action,a,label,sure,act,on) {
+    const mark=action+":"+a.key;
+    // 同一时间只跑一个删除，正在删的那一行也不能恢复。
+    const off=()=>action==="delete"?!!this.erasing:this.erasing===a.key;
+    return chip(id,this.confirm===mark?sure:label,(_e,cx)=>{
+      if(off())return;
+      if(this.confirm!==mark){this.confirm=mark;this.armedAt=this.now();cx.notify();return;}
+      // 删除不能撤销：连击的第二下不算确认。
+      if(action==="delete"&&this.now()-this.armedAt<600)return;
+      act(cx);
+    },on).when(this.confirm===mark,el=>el.on_mouse_down_out((_e,cx)=>{
+      if(this.confirm===mark){this.confirm=null;cx.notify();}
+    })).when(off(),el=>el.disabled(true).opacity(.5));
+  }
+  erase(a,cx) {
+    if(!/^[a-f0-9-]{36}$/i.test(a.key))return;
+    const {provider,key}=a;
+    this.confirm=null;this.erasing=this.saved=key;
+    // 先记下邻居：删除期间列表可能被轮询刷新，那时已经看不出它原来在哪。
+    const at=this.shown.indexOf(key),near=[...this.shown.slice(at+1),...this.shown.slice(0,at).reverse()];
+    cx.notify();
+    cx.spawn(async cx=>{
+      let out=null,command=null,error=null;
+      try {
+        // 没有可用的应答时，下面按没有运行成功提示。
+        try {out=await eraseSession(provider,key);error=out.error;} catch(e) {error=e?.message||String(e);}
+        if(!out||(!out.refused&&(out.failed.includes("prompts")||out.failed.includes("thread"))))
+          command=await eraseCommand(provider,key,out?.children);
+      } finally {this.erasing=null;}
+      if(out?.ok){
+        // 期间用户选了别的会话就不动。筛选也可能改过，优先取现在还看得到的邻居。
+        if(this.saved===key)this.saved=near.find(id=>this.shown.includes(id))??this.shown.find(id=>id!==key)??near[0];
+        if(this.local[key]&&!this.readOnly&&!this.loadingTasks){delete this.local[key];this.store(cx);}
+      }
+      // 行不在了以后，这条命令是界面上唯一还带着会话号的地方：只有新命令或同一会话删成功才换掉它。
+      if(command)this.command={id:key,text:command.text};
+      else if(out.ok&&this.command?.id===key)this.command=null;
+      this.refresh(cx,true);cx.notify();
+      const reason=error&&"原因："+error,steps=command&&command.where+"\n"+command.text;
+      const lines=(...parts)=>parts.filter(Boolean).join("\n")||undefined;
+      const body=lines(reason,steps);
+      if(!out)notify({title:"删除没有运行成功，会话号 "+key,body,level:"error"});
+      else if(out.refused)notify({title:REFUSED[out.refused],level:"warning"});
+      else if(out.ok&&!out.failed.length)notify({title:"已删除会话",level:"success"});
+      else if(out.ok)notify({title:"会话已删除，输入过的提示词没有清掉："+(PROMPTS[out.prompts]||PROMPTS.error),body,level:"warning"});
+      else notify({title:out.children.length?"Codex 没有删干净，还剩 "+out.children.length+" 条子 agent 记录":"没删掉："+out.failed.join("、"),
+        body:lines(reason,steps&&"会话号 "+key,steps),level:"error"});
+    });
   }
   store(cx) {
     cx.notify();
@@ -397,15 +487,18 @@ export class Desk {
       if(a.pane)headline.child(chip("pin",a.pinned?"取消置顶":"置顶",()=>run("terminal.pin",{terminal:a.address,pinned:!a.pinned})));
       headline.child(chip("enter",a.pane?"进入终端 ↗":"预览助手",()=>enter(a),true));
     }
-    if(saved&&a.resume)headline.child(chip("resume",this.confirm===a.key?"确认新建标签":"恢复会话",(_e,cx)=>{
-      if(this.confirm!==a.key){this.confirm=a.key;cx.notify();return;}
+    // 删除放在恢复左边，恢复定宽：待确认作废时文字变短，两个按钮都不会从指针下面移走。
+    if(saved)headline.child(this.twice("erase","delete",a,"删除会话","确认删除，不能撤销",cx=>this.erase(a,cx))
+      .tooltip("只删本机记录（Codex 连同它派出的子 agent 的记录），服务端保留的数据不受影响，不能撤销")
+      .when(this.confirm==="delete:"+a.key,el=>el.bg(c.warning).text_color(c.blocked).border_color(c.blocked)));
+    if(saved&&a.resume)headline.child(this.twice("resume","resume",a,"恢复会话","确认新建标签",()=>{
       if(!/^[a-f0-9-]{36}$/i.test(a.key))return;
       const argv=a.provider==="claude"?[...claudeArgs(),"--resume",a.key]:[...codexArgs(),"resume",a.key];
       const existing=spaces().find(s=>!s.machine && s.folder===a.resume);
       closeOverlay(props().overlay);
       if(existing)run("tab.new",{space:existing.id,folder:a.resume,argv});
       else run("space.new",{machine:"",folder:a.resume,argv});
-    },true).tooltip("在本机原目录恢复会话，不自动发送消息"));
+    },true).min_w(104).tooltip("在本机原目录恢复会话，不自动发送消息"));
     return headline;
   }
   overview(a,d,narrow) {
@@ -454,6 +547,7 @@ export class Desk {
     const d=saved?(this.data.detail?.key===id?this.data.detail:null):null;
     const key=d?.key||null;
     this.current=id;
+    this.shown=saved?rows.map(a=>a.key):[];
     if(this.key!==key){
       if(this.key)this.drafts.set(this.key,this.edit.value());
       this.key=key;
@@ -483,6 +577,8 @@ export class Desk {
         .h(25).flex_none().child(glyph("chevron-left")).child(text("会话列表",13,c.accent)));
       if(this.readOnly)main.child(text(this.readOnly,13,c.blocked));
       if(this.error)main.child(text(this.error,13,c.blocked));
+      // 通知里的文字选不中，点一下就消失，所以命令在这里再给一个复制入口。
+      if(this.command)main.child(row().flex_none().child(chip("copy-command","复制终端命令",(_e,cx)=>cx.write_to_clipboard(this.command.text)).tooltip(this.command.text)));
       if(selected)main.child(this.headline(selected));
       if(wide)main.child(div().w_full().h(1).flex_none().bg(c.line));
       const part=this.part==="metrics"&&!selected?"timeline":this.part;

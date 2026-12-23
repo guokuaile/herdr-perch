@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for name in ('settings.json', 'keys.json', 'layouts/other.json'):
         if (home / name).read_bytes() != b'{}\n':
             raise AssertionError(name)
-    for name in ('desk.py', 'wallpaper.py'):
+    for name in ('desk.py', 'wallpaper.py', 'erase.py'):
         script = home / 'mods' / 'perch' / name
         if script.read_bytes() != (root / 'mods' / 'perch' / name).read_bytes():
             raise AssertionError(name)
@@ -56,3 +56,4 @@ env = dict(os.environ, HERDR_APP_HOME=str(app_home()))
 for suite in [tests / 'verify.mjs', *sorted(tests.glob('test-*.cjs')), *sorted(tests.glob('test-*.mjs'))]:
     subprocess.run(['node', str(suite), str(root)], env=env, check=True)
 subprocess.run([sys.executable, '-B', '-Es', '-X', 'utf8', 'tests/test-history.py', str(root)], check=True)
+subprocess.run([sys.executable, '-B', '-Es', '-X', 'utf8', 'tests/test-erase.py', str(root)], check=True)
