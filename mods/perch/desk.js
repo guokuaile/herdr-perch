@@ -1,6 +1,6 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { appHome, home, exec, readTextFile, writeTextFile, props, closeOverlay, run, spaces, window, settings, theme, layoutOptions, notify } from "herdr";
+import { appHome, home, exec, readTextFile, writeTextFile, props, closeOverlay, run, spaces, window, settings, theme, layoutOptions, notify, shared, setShared } from "herdr";
 
 import { claudeArgs, codexArgs, deskImage, guestHome, pythonLauncher, runPython, localPath, nativeWindows } from "./launch.js";
 import { pose } from "./model.js";
@@ -118,7 +118,7 @@ function enter(a) {
 
 export class Desk {
   constructor(cx,open) {
-    this.open=!!open; this.hash=0; this.data={}; this.page="live"; this.state="all";
+    this.open=!!open; this.hash=0; this.data={}; this.recall(); this.state="all";
     this.query=""; this.part="timeline"; this.listing=true;
     this.search=InputState.new({placeholder:"搜索项目、会话或模型"});
     this.search.on("change",(_e,cx)=>{this.query=this.search.value().trim().toLowerCase();this.confirm=null;cx.notify();
@@ -187,13 +187,19 @@ export class Desk {
       }
     });
   }
+  // Each visit is a new overlay: start from the list, and the recent session, that was last shown.
+  recall() {
+    this.page=shared("perch.desk.page")==="history"?"history":"live";
+    const key=shared("perch.desk.saved");
+    if(/^[a-f0-9-]{36}$/i.test(key||""))this.saved=key;
+  }
   go(open,cx) {
     this.open=open; this.confirm=null;
-    if(!open)this.page="live";
     this.refresh(cx,true);cx.notify();
   }
   switchPage(page,cx) {
     this.page=page; this.state="all"; this.confirm=null; this.listing=true;
+    setShared("perch.desk.page",page);
     this.search.set_value(""); this.query="";
     this.refresh(cx,true);cx.notify();
   }
@@ -411,7 +417,7 @@ export class Desk {
   }
   select(a,cx) {
     this.listing=false;this.confirm=null;
-    if(this.page==="history")this.saved=a.key;
+    if(this.page==="history"){this.saved=a.key;setShared("perch.desk.saved",a.key)}
     else {this.selected=a.address;}
     this.refresh(cx,true);
     cx.notify();
@@ -558,7 +564,7 @@ export class Desk {
     top.pr(10).gap(8).child(fill())
       .when(w>840&&waiting.length>0,el=>el.child(press("next-wait","定位等待中的会话",(_e,cx)=>{
         const at=waiting.findIndex(a=>a.address===this.current);
-        this.state="all";this.page="live";this.query="";this.search.set_value("");
+        this.state="all";this.page="live";setShared("perch.desk.page","live");this.query="";this.search.set_value("");
         this.select(waiting[(at+1)%waiting.length],cx);
       }).h(27).px(8).gap(7).rounded(6).hover(s=>s.bg(c.warning)).child(dot(c.blocked))
         .child(text(waiting.length+" 个等你处理  ›",12.5,c.blocked).font_medium())))

@@ -1,10 +1,13 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar, v_virtual_list } from "gpui-base";
 import { checking, focused, run, settings, spaces, theme, window } from "herdr";
-import { scan, patch } from "./git.js";
+import { scan, patch, RECENT } from "./git.js";
 import { parse, display } from "./diff.js";
 
-const modes = [["work", "Working tree", "Work"], ["staged", "Staged"], ["last", "Last commit", "Last"], ["branch", "Branch"]];
+// What can be compared: the button, then what it means.
+const modes = [["work", "Uncommitted", "Everything not committed yet, staged or not"],
+  ["recent", "Last " + RECENT + " commits", "The last " + RECENT + " commits as one comparison"],
+  ["branch", "Branch", "What this branch added since it left the main branch"]];
 function location() {
   const s = spaces().find(x => x.active);
   const cwd = focused()?.cwd || s?.folder, on = s?.machine ?? null;
@@ -92,9 +95,9 @@ export default class Review extends View {
     const here = location();
     if (!checking() && here.id !== this.location) this.load(cx);
     const t = theme(), repo = this.repo, files = repo?.files ?? [], file = this.file;
-    const width = this.width / settings().zoom, split = width >= 500 && this.preferSplit !== false;
-    const btn = (id, label, content, active, fn) => h_flex().id(id).h(25).px(7).rounded(5).items_center().justify_center()
-      .flex_none().text_size(12).cursor_pointer().accessibility_label(label).tooltip(label)
+    const width = this.width / settings().zoom, split = width >= 500;
+    const btn = (id, label, content, active, fn, tip = label) => h_flex().id(id).h(25).px(7).rounded(5).items_center().justify_center()
+      .flex_none().text_size(12).cursor_pointer().accessibility_label(label).tooltip(tip)
       .text_color(active ? t.foreground : t.muted).when(active, el => el.bg(t.selected).font_medium())
       .hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e,cx) => { fn(cx); cx.notify(); }).child(content);
     const fresh = files.filter(f => f.fresh).length;
@@ -115,10 +118,7 @@ export default class Review extends View {
         .child(btn("refresh","Refresh",this.loading ? glyph("spinner").spin(800) : div().text_size(16).child("↻"),false,cx => this.load(cx)))
         .child(btn("close","Close review",glyph("x"),false,() => run("layout.hide",{id:"panel"}))))
       .child(h_flex().h(39).flex_none().items_center().px(7).gap(2).border_b(1).border_color(t.border)
-        .children(modes.map(([mode,label,short]) => btn("scope-"+mode, label, (width<500 && short) || label, this.scope===mode, cx => {this.scope=mode;this.load(cx);})))
-        .child(div().flex_1())
-        .when(width>=500, el => el.child(btn("split","Side by side","Split",split,() => {this.preferSplit=true;}))
-          .child(btn("unified","Unified diff","Unified",!split,() => {this.preferSplit=false;}))))
+        .children(modes.map(([mode,label,about]) => btn("scope-"+mode, label, label, this.scope===mode, cx => {this.scope=mode;this.load(cx);}, about))))
       .when(files.length>0, el => el.child(v_flex().id("review-files").h(Math.min(161,files.length*27+12)).flex_none()
         .overflow_y_scroll().p(6).border_b(1).border_color(t.border)
         .children(files.map(f => h_flex().id("file-"+f.path).h(27).px(8).gap(7).items_center().rounded(5).flex_none().cursor_pointer()

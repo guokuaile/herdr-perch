@@ -365,26 +365,6 @@
                       "type": "stack",
                       "children": [
                         {
-                          "id": "files",
-                          "type": "block",
-                          "content": {
-                            "mod": "files",
-                            "props": {
-                              "bare": true
-                            }
-                          }
-                        },
-                        {
-                          "id": "changes",
-                          "type": "block",
-                          "content": {
-                            "mod": "changes",
-                            "props": {
-                              "bare": true
-                            }
-                          }
-                        },
-                        {
                           "id": "review",
                           "type": "block",
                           "content": {
@@ -392,7 +372,7 @@
                           }
                         }
                       ],
-                      "active": "files"
+                      "active": "review"
                     }
                   ],
                   "size": {

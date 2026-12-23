@@ -232,12 +232,17 @@ for(glass of ["glass10","glass20","glass30","glassOff"])for(const px of [948,256
   assert.deepEqual(pics.slice(0,2),['mods/workspace-chrome/settings.svg','mods/workspace-chrome/server.svg']);
   handlers.get('settings')();handlers.get('machine')();
   assert.deepEqual(invoked.splice(0),[['app.settings',undefined],['mod.open','machine-add']]);
-  for(const id of ['files','changes','review']){
-    handlers.get('panel-'+id)();
-    assert.deepEqual(invoked.splice(0).slice(-2),[['layout.select',id],['layout.show','panel']]);
-  }
+  // Review is the only side panel: no Files or Changes button, and nothing else in the panel.
+  assert.deepEqual([...handlers.keys()].filter(k=>k.startsWith('panel-')),['panel-review']);
+  handlers.get('panel-review')();
+  assert.deepEqual(invoked.splice(0).slice(-2),[['layout.select','review'],['layout.show','panel']]);
 }
-console.log('Footer: full and narrow layouts, both icons and Files, Changes, Review dispatch OK');
+{
+  const nodes=[tree.root??tree];let body;
+  while(nodes.length){const n=nodes.pop();if(n.id==='panel-body')body=n;nodes.push(...(n.children??[]))}
+  assert.deepEqual([body.children.map(c=>c.id),body.active],[['review'],'review']);
+}
+console.log('Footer: full and narrow layouts, both icons and Review dispatch, Review as the only side panel OK');
 for(const src of [source('workspaces'),mod('perch-agents')]){
   assert.doesNotMatch(src,/setShared\("(?!perch\.)/);
 }

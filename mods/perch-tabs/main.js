@@ -1,7 +1,7 @@
 // Modified for Perch from Herdr 0.1.21 (Apache-2.0). See NOTICE.md.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, closeOverlay, props, layoutOptions, theme, window, shared, layout, settings, updates, agents } from "herdr";
+import { spaces, panes, run, openOverlay, closeOverlay, props, layoutOptions, theme, window, layout, settings, updates, agents } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -124,16 +124,12 @@ export default class Tabs extends View {
     const stop = (_e, cx) => cx.stop_propagation();
     const root = layout();
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    const enabled = [...(shared("workspace.panels") ?? ["files", "changes"]), "review"];
+    // Review is the only side panel.
+    const enabled = ["review"];
     const width = (this.width ?? 960) / (settings().zoom || 1);
     const labels = width >= 720;
     const select = id => {
-      if (id === "review" && panel?.size?.px < 500) {
-        this.previousWidth = panel.size.px;
-        run("layout.resize", { id: "panel", px: Math.max(width >= 800 ? 520 : 420, Math.round(width * .57)) });
-      } else if (id !== "review" && body?.active === "review") {
-        run("layout.resize", { id: "panel", px: this.previousWidth ?? 382 });
-      }
+      if (panel?.size?.px < 500) run("layout.resize", { id: "panel", px: Math.max(width >= 800 ? 520 : 420, Math.round(width * .57)) });
       run("layout.select", { stack: "panel-body", child: id });
       run("layout.show", { id: "panel" });
     };
@@ -174,8 +170,6 @@ export default class Tabs extends View {
           .child(div().size(6).rounded(3).bg(needs ? t.blocked : t.dim))
           .child(list.length + (list.length === 1 ? " agent" : " agents"))
           .when(needs > 0, v => v.child(div().text_color(t.blocked).child("· " + needs + " waiting"))))))
-      .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
-      .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
       .child(panelButton("review", "Review", "mods/workspace-chrome/git-compare.svg"));
   }
 

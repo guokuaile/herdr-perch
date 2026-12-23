@@ -9,9 +9,13 @@ async function git(root, on, args, allowed = [0]) {
 }
 const lines = text => text.split("\0").filter(Boolean);
 const toFile = (path, fresh = false) => ({ path, add: 0, del: 0, binary: false, fresh });
+// How many commits the "recent" comparison folds into one.
+export const RECENT = 10;
+// Git's empty tree, by the length of the repository's object ids (SHA-1 or SHA-256). Git knows it without storing it.
+const EMPTY_TREE = { 40: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", 64: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321" };
 
 export async function scan(cwd, on, scope) {
-  if (!["work", "staged", "last", "branch"].includes(scope)) throw new Error("Unknown comparison");
+  if (!["work", "recent", "branch"].includes(scope)) throw new Error("Unknown comparison");
   if (!cwd) return null;
   const top = await exec("git", [...FLAGS, "rev-parse", "--show-toplevel"], { cwd, on, timeout: 10000 });
   if (top.code !== 0) {
@@ -26,13 +30,19 @@ export async function scan(cwd, on, scope) {
     if (hasHead) args = ["diff", "HEAD"];
     else base = "Empty tree";
     fresh = lines(await git(root, on, ["ls-files", ...(hasHead ? [] : ["--cached"]), "--others", "--exclude-standard", "-z"]));
-  } else if (scope === "staged") {
-    base = hasHead ? "HEAD" : "Empty tree"; title = "Index"; args = ["diff", "--cached"];
-  } else if (scope === "last") {
+  } else if (scope === "recent") {
     if (!hasHead) return { root, on, scope, base: "", title: "No commits", files: [], args: null, limited: false };
-    const parent = await git(root, on, ["rev-parse", "--verify", "HEAD^"], [0, 128]);
-    if (parent.trim()) { base = "HEAD^"; args = ["diff", "HEAD^", "HEAD"]; }
-    else { base = "Empty tree"; args = ["diff-tree", "--root", "--no-commit-id", "-r", "-p", "HEAD"]; }
+    // The last RECENT commits along the first parents, as one comparison: where a file that was
+    // committed and pushed a few commits ago can still be read. A shorter history is all recent.
+    const tip = head.trim();
+    const chain = (await git(root, on, ["rev-list", "--first-parent", "--max-count=" + (RECENT + 1), tip])).split("\n").filter(Boolean);
+    const back = chain.length - 1;
+    if (back === RECENT) { base = RECENT + " commits back"; args = ["diff", chain[back], tip]; }
+    else if ((await git(root, on, ["rev-parse", "--is-shallow-repository"])).trim() === "true") {
+      // A shallow clone ends at a commit whose own changes are not here: compare from it and say so.
+      if (!back) return { root, on, scope, base: "", title: "Shallow clone · no earlier commit to compare", files: [], args: null, limited: false };
+      base = back + " commits back · shallow clone"; args = ["diff", chain[back], tip];
+    } else { base = "Empty tree"; args = ["diff", EMPTY_TREE[tip.length], tip]; }
     title = "HEAD";
   } else {
     if (!hasHead) return { root, on, scope, base: "", title: "No commits", files: [], args: null, limited: false };
@@ -49,7 +59,7 @@ export async function scan(cwd, on, scope) {
     base = label + " (merge base)";
     title = "HEAD"; args = ["diff", mergeBase, "HEAD"];
   }
-  const stat = args.length ? lines(await git(root, on, [...args.filter(a => a !== "-p"), ...DIFF, "--numstat", "-z"])) : [];
+  const stat = args.length ? lines(await git(root, on, [...args, ...DIFF, "--numstat", "-z"])) : [];
   const counts = new Map();
   for (const entry of stat) {
     const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(entry);

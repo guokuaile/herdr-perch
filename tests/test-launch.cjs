@@ -185,6 +185,27 @@ console.log("Launcher: Claude, Codex --no-daemon in light and dark, Finder, upwa
  const deskApi={...api,codexArgs,claudeArgs,Input:{new:item},exec:async(...args)=>{requests.push(args);return {code:0}}};
  Object.assign(deskApi,vm.runInNewContext(source.replace(/^import .*;$/gm,"").replace(/^export /gm,"")+"\n;({runPython,localPath,nativeWindows})",deskApi));
  const Desk=vm.runInNewContext(deskSource.replace(/^import .*;$/gm,"").replace(/^export /gm,"")+"\nDesk",deskApi);
+ // Recent sessions stay selected across a trip to the terminal or to another page: a reopened
+ // Sessions page starts from the list, and the session, that was last shown.
+ {
+  const kept={},id="12345678-1234-1234-1234-123456789abc",host=[deskApi.shared,deskApi.setShared];
+  deskApi.shared=k=>kept[k];deskApi.setShared=(k,v)=>{kept[k]=v};
+  const page=Object.assign(Object.create(Desk.prototype),{page:"live",search:{set_value(){}},refresh(){},data:{}});
+  page.switchPage("history",cx);
+  assert.equal(kept["perch.desk.page"],"history");
+  page.go(false,cx);assert.equal(page.page,"history","Leaving for another page keeps the list");
+  page.go(true,cx);assert.equal(page.page,"history");
+  page.select({key:id},cx);
+  const again=Object.create(Desk.prototype);again.recall();
+  assert.deepEqual([again.page,again.saved],["history",id],"A reopened page shows the same list and session");
+  page.switchPage("live",cx);
+  const live=Object.create(Desk.prototype);live.recall();
+  assert.deepEqual([live.page,live.saved],["live",id],"The recent session is kept while the live list is shown");
+  kept["perch.desk.page"]="history";kept["perch.desk.saved"]="../not-a-session";
+  const odd=Object.create(Desk.prototype);odd.recall();
+  assert.deepEqual([odd.page,odd.saved],["history",undefined],"Only a session id is restored");
+  [deskApi.shared,deskApi.setShared]=host;
+ }
  for(const [platform,program,path] of [
    ["windows","py","D:\\Project & notes\\test.png"],["linux","python3","/work/demo 1.png"],["macos","python3","/tmp/demo.png"]
  ]){

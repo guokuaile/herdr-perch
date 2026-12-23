@@ -54,7 +54,7 @@ async function inbox({platform="macos",wsl=null,appHome="/app home",home="/Users
   const api={View:class{},div:item,h_flex:item,v_flex:item,image:item,svg:item,Input:{new:item},
     InputState:{new:()=>{const input={text:"",value:()=>input.text,set_value:v=>{input.text=v},on:(name,fn)=>{input[name]=fn}};inputs.push(input);return input}},
     window:()=>({platform,visible:true}),settings:()=>({wsl,dark:false}),theme:()=>({}),layoutOptions:()=>({desk_wallpaper:"off"}),
-    appHome:()=>appHome,home:()=>home,props:()=>({overlay:"desk"}),spaces:()=>[],closeOverlay(){},pose:()=>0,scenes:[],shared:()=>null,
+    appHome:()=>appHome,home:()=>home,props:()=>({overlay:"desk"}),spaces:()=>[],closeOverlay(){},pose:()=>0,scenes:[],shared:()=>null,setShared(){},
     run:(...args)=>commands.push(args),notify:toast=>{log.push("toast");toasts.push(toast)},exec,
     readTextFile:async()=>host.file,
     writeTextFile:async(_path,text,before)=>{if(before!==host.file)throw Error("changed");host.file=text;writes.push(text)}};
