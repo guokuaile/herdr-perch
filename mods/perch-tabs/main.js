@@ -1,7 +1,7 @@
 // Modified for Perch from Herdr 0.1.21 (Apache-2.0). See NOTICE.md.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, closeOverlay, props, layoutOptions, theme, window, layout, settings, updates, agents } from "herdr";
+import { spaces, panes, focused, run, openOverlay, closeOverlay, props, layoutOptions, theme, window, layout, settings, updates, agents, setShared } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -148,8 +148,10 @@ export default class Tabs extends View {
         .cursor_pointer().accessibility_label(label).tooltip(label).text_size(12.5).bg(on ? t.selected : "#00000000").text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click(() => {
-          if (on) run("layout.hide", { id: "panel" });
-          else select(id);
+          // Closing hands the keyboard back to the terminal: Review may be holding it.
+          if (on) { run("layout.hide", { id: "panel" }); const pane = focused()?.pane; if (pane) run("pane.focus", { pane }); }
+          // Opened by hand: Review takes the keyboard, so Esc closes it.
+          else { select(id); setShared("perch.review.focus", Date.now()); }
         }).child(svg(icon).size(14).when(id === "review", el => el.text_color(t.accent))).when(labels, el => el.child(label));
     };
     const list = agents(), needs = list.filter(a => a.status === "blocked").length;

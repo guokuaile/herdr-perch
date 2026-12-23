@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar, v_virtual_list } from "gpui-base";
-import { checking, focused, run, settings, spaces, theme, window } from "herdr";
+import { checking, focused, run, settings, shared, spaces, theme, window } from "herdr";
 import { scan, patch, RECENT } from "./git.js";
 import { parse, display } from "./diff.js";
 
@@ -13,11 +13,20 @@ function location() {
   const cwd = focused()?.cwd || s?.folder, on = s?.machine ?? null;
   return {cwd, on, id: JSON.stringify([s?.id, on, cwd]), branch:s?.branch};
 }
+// The footer sets this to the time its Review button opened the panel by hand: take the keyboard then.
+const FOCUS = "perch.review.focus";
+// How long ago a commit was made, from its Unix time.
+function ago(time) {
+  const m = Math.max(0, Math.floor((Date.now() / 1000 - time) / 60));
+  return m < 60 ? m + "m" : m < 1440 ? Math.floor(m / 60) + "h" : Math.floor(m / 1440) + "d";
+}
 const glyph = (icon, size = 14) => svg("mods/workspace-chrome/" + icon + ".svg").size(size).flex_none();
 
 export default class Review extends View {
   init(_, cx) {
     this.scope = "work";
+    this.pick = null;
+    this.keys = cx.focus_handle();
     this.seq = 0;
     this.width = 680;
     if (checking()) return;
@@ -28,20 +37,25 @@ export default class Review extends View {
   }
 
   load(cx, path) {
-    const here = location(), scope = this.scope, seq = ++this.seq;
-    const reset = here.id !== this.location || this.previous !== scope;
+    const here = location(), scope = this.scope, pick = scope === "recent" ? this.pick : null, seq = ++this.seq;
+    const shown = scope + ":" + (pick ?? "");
+    const moved = here.id !== this.location, reset = moved || this.previous !== shown;
     this.location = here.id;
-    this.previous = scope;
+    this.previous = shown;
     this.loading = true;
     this.error = null;
-    if (reset) { this.repo = null; this.file = null; }
+    // Another commit of the same list keeps the list on screen while its files load.
+    const stay = !moved && this.repo?.scope === scope;
+    if (reset) { if (!stay) this.repo = null; this.file = null; }
     if (reset || path) { this.data = null; this.raw = null; }
     const current = () => seq === this.seq && location().id === here.id;
     cx.spawn(async cx => {
       try {
-        const repo = !reset && path && this.repo ? this.repo : await scan(here.cwd, here.on, scope);
+        const repo = !reset && path && this.repo ? this.repo : await scan(here.cwd, here.on, scope, pick);
         if (!current()) return;
         this.repo = repo;
+        // The picked commit left the list: this is all of them again, so say so.
+        if (scope === "recent" && repo && (repo.pick ?? null) !== pick) { this.pick = repo.pick ?? null; this.previous = scope + ":" + (this.pick ?? ""); }
         const list = repo?.files ?? [];
         this.file = list.find(f => f.path === (path ?? this.file?.path))
           ?? list.reduce((best, f) => !best || best.add + best.del < f.add + f.del ? f : best, null);
@@ -56,6 +70,13 @@ export default class Review extends View {
         if (seq === this.seq) { this.loading = false; this.next = Date.now() + 12000; cx.notify(); }
       }
     });
+  }
+
+  // Hide the panel and hand the keyboard back to the terminal it sat beside.
+  dismiss() {
+    run("layout.hide", { id: "panel" });
+    const pane = focused()?.pane;
+    if (pane) run("pane.focus", { pane });
   }
 
   cell(cell, side, edited, t, gutter) {
@@ -94,7 +115,11 @@ export default class Review extends View {
   render(cx) {
     const here = location();
     if (!checking() && here.id !== this.location) this.load(cx);
+    // A fresh request only: this copy may be built after the click, and an old request must not steal the keyboard.
+    const ask = shared(FOCUS);
+    if (ask !== this.asked) { this.asked = ask; if (Date.now() - ask < 2000) this.keys.focus(); }
     const t = theme(), repo = this.repo, files = repo?.files ?? [], file = this.file;
+    const commits = this.scope === "recent" ? repo?.commits ?? [] : [];
     const width = this.width / settings().zoom, split = width >= 500;
     const btn = (id, label, content, active, fn, tip = label) => h_flex().id(id).h(25).px(7).rounded(5).items_center().justify_center()
       .flex_none().text_size(12).cursor_pointer().accessibility_label(label).tooltip(tip)
@@ -109,6 +134,8 @@ export default class Review extends View {
       : file.path.endsWith("/") ? "Nested repository · open it in its own workspace." : "No text changes to display.");
     const showCode = file && this.data?.rows.length > 0;
     return v_flex().id("review").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(12.5)
+      .track_focus(this.keys).on_mouse_down("left", () => this.keys.focus())
+      .on_key_down((e, cx) => { if (e.keystroke === "escape") { cx.stop_propagation(); this.dismiss(); } })
       .on_size_change(({width},cx) => { if (width && this.width !== width) {this.width = width; cx.notify();} })
       .child(h_flex().h(39).px(10).gap(6).items_center().flex_none().border_b(1).border_color(t.border)
         .child(div().text_color(t.accent).child(glyph("git-compare",16)))
@@ -116,9 +143,17 @@ export default class Review extends View {
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(here.branch ?? repo?.root?.split(/[\\/]/).pop() ?? ""))
         .when(Boolean(files.length) && width > 400, el => el.child(div().text_color(t.dim).child(files.length + (files.length === 1 ? " file" : " files") + (fresh ? " · " + fresh + " new" : ""))).when(files.length > fresh, x => x.child(totals(files.filter(f => !f.fresh)).tooltip("Line counts for tracked files"))))
         .child(btn("refresh","Refresh",this.loading ? glyph("spinner").spin(800) : div().text_size(16).child("↻"),false,cx => this.load(cx)))
-        .child(btn("close","Close review",glyph("x"),false,() => run("layout.hide",{id:"panel"}))))
+        .child(btn("close","Close review · Esc",glyph("x"),false,() => this.dismiss())))
       .child(h_flex().h(39).flex_none().items_center().px(7).gap(2).border_b(1).border_color(t.border)
-        .children(modes.map(([mode,label,about]) => btn("scope-"+mode, label, label, this.scope===mode, cx => {this.scope=mode;this.load(cx);}, about))))
+        .children(modes.map(([mode,label,about]) => btn("scope-"+mode, label, label, this.scope===mode, cx => {this.scope=mode;this.pick=null;this.load(cx);}, about))))
+      .when(commits.length>0, el => el.child(v_flex().id("review-commits").h(Math.min(120,(commits.length+1)*27+12)).flex_none()
+        .overflow_y_scroll().p(6).border_b(1).border_color(t.border)
+        .children([null,...commits].map(c => h_flex().id("commit-"+(c ? c.hash.slice(0,7) : "all")).h(27).px(8).gap(7).items_center().rounded(5).flex_none().cursor_pointer()
+          .when((c?.hash ?? null)===this.pick, x => x.bg(t.selected)).hover(s=>s.bg(t.hover))
+          .tooltip(c ? c.subject+" · "+c.hash.slice(0,7) : "All of them as one comparison")
+          .on_click((_e,cx)=>{this.pick=c?.hash ?? null;this.load(cx);cx.notify();})
+          .child(div().flex_1().min_w(0).truncate().child(c ? c.subject : "All "+commits.length+" commits"))
+          .when(Boolean(c), x => x.child(div().flex_none().text_color(t.muted).child(ago(c.time))))))))
       .when(files.length>0, el => el.child(v_flex().id("review-files").h(Math.min(161,files.length*27+12)).flex_none()
         .overflow_y_scroll().p(6).border_b(1).border_color(t.border)
         .children(files.map(f => h_flex().id("file-"+f.path).h(27).px(8).gap(7).items_center().rounded(5).flex_none().cursor_pointer()

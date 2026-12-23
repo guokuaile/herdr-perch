@@ -219,11 +219,11 @@ assert.equal(sidebar.children.some(v=>v.id==='sidebar-footer'),false);
 const bottom=tree.children.find(v=>v.id==='bottom');
 const footer=bottom.children.find(v=>v.id==='status');
 assert.equal(bottom.size.px,30);assert.equal(footer.content.mod,'perch-tabs');assert(footer.content.props.footer);
-const invoked=[];
+const invoked=[],asked=[];
 let glass="glassOff";
 const Footer=vm.runInNewContext(mod('perch-tabs')+'\nTabs',{...host,props:()=>footer.content.props,layoutOptions:()=>({desktop_glass:glass}),theme:()=>({chrome:"#161a2abd"}),
   spaces:()=>[{id:'s',active:true,machine:null}],agents:()=>rows,settings:()=>({zoom:1}),
-  localStorage:{getItem:()=>null,setItem(){}},shared:()=>null,
+  localStorage:{getItem:()=>null,setItem(){}},shared:()=>null,setShared:k=>asked.push(k),
   updates:()=>({app:{ready:true}}),run:(cmd,args)=>invoked.push([cmd,args?.name??args?.child??args?.id])});
 for(glass of ["glass10","glass20","glass30","glassOff"])for(const px of [948,256]){
   handlers.clear();pics.length=0;
@@ -236,6 +236,17 @@ for(glass of ["glass10","glass20","glass30","glassOff"])for(const px of [948,256
   assert.deepEqual([...handlers.keys()].filter(k=>k.startsWith('panel-')),['panel-review']);
   handlers.get('panel-review')();
   assert.deepEqual(invoked.splice(0).slice(-2),[['layout.select','review'],['layout.show','panel']]);
+  // Opened by hand, Review is asked to take the keyboard, so Esc closes it.
+  const key=fs.readFileSync(root+'/mods/'+fs.readdirSync(root+'/mods').find(n=>n.endsWith('-review'))+'/main.js','utf8').match(/"([a-z]+\.review\.focus)"/)[1];
+  assert.deepEqual(asked.splice(0),[key],'The footer and the panel use the same key');
+  // Closed from the same button while it is open, the keyboard goes back to the terminal.
+  const shown=[];
+  {const nodes=[tree.root??tree];while(nodes.length){const n=nodes.pop();if(n.id==='panel'||n.id==='panel-body')shown.push([n,n.hidden,n.active]);nodes.push(...(n.children??[]))}}
+  for(const [n] of shown){if(n.id==='panel')n.hidden=false;else n.active='review'}
+  handlers.clear();ui.render();handlers.get('panel-review')();
+  assert.deepEqual(invoked.splice(0),[['layout.hide','panel'],['pane.focus',undefined]]);
+  assert.deepEqual(asked.splice(0),[]);
+  for(const [n,hidden,active] of shown){if(n.id==='panel')n.hidden=hidden;else n.active=active}
 }
 {
   const nodes=[tree.root??tree];let body;

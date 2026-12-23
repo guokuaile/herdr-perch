@@ -64,6 +64,17 @@ console.log("diff: separated words, Chinese, emoji, wrapped/split/unified, bound
     const kept=recent.files.find(f=>f.path==="kept.conf");
     assert.deepEqual([kept.add,kept.del,kept.fresh],[1,0,false]);
     assert.match(await patch(recent,kept),/^\+hello$/m);
+    // The comparison names its commits, newest first, and any one of them can be read on its own.
+    assert.deepEqual(recent.commits.map(c=>c.subject),Array.from({length:10},(_,i)=>"提交 "+(12-i)));
+    assert.ok(recent.commits.every(c=>/^[0-9a-f]{40}$/.test(c.hash)&&Number.isInteger(c.time)&&c.time>0));
+    assert.equal(recent.pick,null);
+    const third=recent.commits.at(-1);
+    const one=await scan(long,null,"recent",third.hash);
+    assert.deepEqual([names(one),one.pick,one.title,one.base,one.commits.length],[["f3.txt","kept.conf"],third.hash,third.hash.slice(0,7),"Before "+third.hash.slice(0,7),10]);
+    assert.match(await patch(one,one.files.find(f=>f.path==="kept.conf")),/^\+hello$/m);
+    // A commit that is no longer among them falls back to all of them.
+    const stale=await scan(long,null,"recent","0".repeat(40));
+    assert.deepEqual([stale.pick,names(stale).length,stale.base],[null,11,"10 commits back"]);
     // Uncommitted work is one comparison, staged or not, and is not part of the commits.
     assert.deepEqual(names(await scan(long,null,"work")),[]);
     writeFileSync(resolve(long,"draft.txt"),"x\n");
@@ -83,6 +94,7 @@ console.log("diff: separated words, Chinese, emoji, wrapped/split/unified, bound
         git(clone,"clone","-q","--depth",String(depth),pathToFileURL(long).href,"copy");
         const recent=await scan(resolve(clone,"copy"),null,"recent");
         assert.deepEqual([names(recent),recent.base,recent.title],[files,base,title],"depth "+depth);
+        assert.deepEqual(recent.commits.map(c=>c.subject),depth===3?["提交 12","提交 11"]:[],"depth "+depth);
       }finally{drop(clone)}
     }
     // A branch lists what it added since it left main, however many commits that took.
@@ -106,6 +118,9 @@ console.log("diff: separated words, Chinese, emoji, wrapped/split/unified, bound
     const recent=await scan(short,null,"recent");
     assert.deepEqual([names(recent),recent.base],[["f1.txt","f2.txt","f3.txt","kept.conf"],"Empty tree"]);
     assert.match(await patch(recent,recent.files.find(f=>f.path==="f1.txt")),/^\+line 1$/m);
+    // The first commit of a history is compared with nothing.
+    const first=await scan(short,null,"recent",recent.commits.at(-1).hash);
+    assert.deepEqual([recent.commits.map(c=>c.subject),names(first),first.base],[["提交 3","提交 2","提交 1"],["f1.txt"],"Empty tree"]);
   }finally{drop(short)}
   // No commits yet: nothing to compare, and nothing thrown.
   const empty=mkdtempSync(resolve(tmpdir(),"perch-review-"));
@@ -118,12 +133,13 @@ console.log("diff: separated words, Chinese, emoji, wrapped/split/unified, bound
   }else console.log("review: comparisons not checked, they need Git 2.45 or later (found: "+String(probe.stdout||probe.error?.code||"none").trim()+")");
 
   // The panel offers those three and nothing else to choose: no staged, last-commit, split or unified buttons.
-  const ids=[],handlers=new Map(),named=new Map(),texts=[];
+  const ids=[],handlers=new Map(),named=new Map(),texts=[],keys=new Map(),ran=[],store={};let focused=0,scanned=scan,pending,cwd="/tmp";
   const element=()=>{
     let id;
     const view=new Proxy({},{get:(_,key)=>(...args)=>{
       if(key==="id"){id=args[0];ids.push(id)}
       if(key==="on_click")handlers.set(id,args[0]);
+      if(key==="on_key_down")keys.set(id,args[0]);
       if(key==="accessibility_label")named.set(id,args[0]);
       if(key==="child"&&typeof args[0]==="string")texts.push(args[0]);
       if(key==="when"&&args[0])args[1](view);
@@ -132,11 +148,13 @@ console.log("diff: separated words, Chinese, emoji, wrapped/split/unified, bound
     return view;
   };
   globalThis.__ui={View:class{},div:element,svg:element,h_flex:element,v_flex:element,Scrollbar:{vertical:element},v_virtual_list:element,
-    checking:()=>true,focused:()=>({cwd:"/tmp"}),run(){},settings:()=>({zoom:1,font_size:12}),spaces:()=>[{id:"s",active:true}],
-    theme:()=>({}),window:()=>({active:true,visible:true}),scan,patch,RECENT,parse,display};
+    checking:()=>true,focused:()=>({cwd,pane:"p1"}),run:(...call)=>ran.push(call),shared:k=>store[k],settings:()=>({zoom:1,font_size:12}),spaces:()=>[{id:"s",active:true}],
+    theme:()=>({}),window:()=>({active:true,visible:true}),scan:(...args)=>scanned(...args),patch,RECENT,parse,display};
   const page=readFileSync(resolve(process.argv[2],"mods/perch-review/main.js"),"utf8").replace(/^import .*;$/gm,"");
   const Review=(await import("data:text/javascript,"+encodeURIComponent("const {"+Object.keys(globalThis.__ui).join(",")+"}=globalThis.__ui;\n"+page))).default;
-  const ui=new Review(),cx={spawn(){},notify(){}};
+  const cx={spawn(fn){pending=fn(cx)},notify(){},stop_propagation(){},focus_handle:()=>({focus(){focused++}})};
+  scanned=async()=>null;
+  const ui=new Review();
   ui.init(null,cx);ui.render(cx);
   assert.equal(ui.scope,"work");
   assert.deepEqual(ids.filter(id=>id.startsWith("scope-")),["scope-work","scope-recent","scope-branch"]);
@@ -148,5 +166,42 @@ console.log("diff: separated words, Chinese, emoji, wrapped/split/unified, bound
   assert.ok(ids.includes("refresh")&&ids.includes("close"));
   handlers.get("scope-recent")({},cx);assert.equal(ui.scope,"recent");
   handlers.get("scope-branch")({},cx);assert.equal(ui.scope,"branch");
-  console.log("review panel: three comparisons, no layout switch OK");
+  // The recent comparison lists its commits with their descriptions; picking one narrows the comparison.
+  ui.scope="recent";
+  ui.repo={files:[],commits:[{hash:"a".repeat(40),subject:"说明一",time:1},{hash:"b".repeat(40),subject:"说明二",time:1}],pick:null,base:"",title:"",args:[]};
+  ids.length=0;texts.length=0;ui.render(cx);
+  assert.deepEqual(ids.filter(id=>id.startsWith("commit-")),["commit-all","commit-aaaaaaa","commit-bbbbbbb"]);
+  assert.ok(texts.includes("说明一")&&texts.includes("说明二")&&texts.includes("All 2 commits"));
+  handlers.get("commit-bbbbbbb")({},cx);assert.equal(ui.pick,"b".repeat(40));
+  handlers.get("commit-all")({},cx);assert.equal(ui.pick,null);
+  // A picked commit that has left the list: the panel goes back to all of them, and shows it.
+  const listed=[{hash:"a".repeat(40),subject:"说明一",time:1}];
+  let asked;
+  scanned=async(_cwd,_on,scope,pick)=>{asked=pick;return {scope,files:[],commits:listed,pick:null,base:"1 commits back",title:"HEAD",args:["diff"]}};
+  handlers.get("commit-bbbbbbb")({},cx);await pending;
+  assert.deepEqual([asked,ui.pick],["b".repeat(40),null]);
+  // Picking another commit keeps the list on screen while its files load.
+  scanned=()=>new Promise(()=>{});
+  ids.length=0;ui.render(cx);handlers.get("commit-aaaaaaa")({},cx);ids.length=0;ui.render(cx);
+  assert.deepEqual(ids.filter(id=>id.startsWith("commit-")),["commit-all","commit-aaaaaaa"]);
+  // Another folder is another repository: its list starts empty.
+  cwd="/other";ui.load(cx);ids.length=0;ui.render(cx);
+  assert.deepEqual(ids.filter(id=>id.startsWith("commit-")),[]);
+  cwd="/tmp";scanned=async()=>null;ui.pick=null;ui.load(cx);await pending;
+  handlers.get("scope-work")({},cx);ids.length=0;ui.render(cx);
+  assert.deepEqual(ids.filter(id=>id.startsWith("commit-")),[],"Only the recent comparison lists commits");
+  // Esc closes the panel and hands the keyboard back to the terminal; other keys are left alone.
+  ran.length=0;keys.get("review")({keystroke:"a"},cx);assert.deepEqual(ran,[]);
+  keys.get("review")({keystroke:"escape"},cx);
+  assert.deepEqual(ran,[["layout.hide",{id:"panel"}],["pane.focus",{pane:"p1"}]]);
+  ran.length=0;handlers.get("close")({},cx);assert.deepEqual(ran.map(c=>c[0]),["layout.hide","pane.focus"]);
+  // Opened from the footer it takes the keyboard once per request, never on its own or for an old request.
+  const ask=page.match(/"([a-z]+\.review\.focus)"/)[1];
+  assert.equal(focused,0);
+  store[ask]=Date.now()-60000;ui.render(cx);assert.equal(focused,0,"A request from a minute ago is not honoured");
+  store[ask]=Date.now()-1;ui.render(cx);ui.render(cx);assert.equal(focused,1);
+  store[ask]=Date.now();ui.render(cx);assert.equal(focused,2);
+  // A panel first built after the click, as a hidden block may be, still takes the keyboard.
+  const late=new Review();late.init(null,cx);late.render(cx);assert.equal(focused,3);
+  console.log("review panel: three comparisons, commit descriptions, Esc to close, no layout switch OK");
 }
