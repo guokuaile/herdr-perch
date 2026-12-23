@@ -133,13 +133,14 @@ console.log("diff: separated words, Chinese, emoji, wrapped/split/unified, bound
   }else console.log("review: comparisons not checked, they need Git 2.45 or later (found: "+String(probe.stdout||probe.error?.code||"none").trim()+")");
 
   // The panel offers those three and nothing else to choose: no staged, last-commit, split or unified buttons.
-  const ids=[],handlers=new Map(),named=new Map(),texts=[],keys=new Map(),ran=[],store={};let focused=0,scanned=scan,pending,cwd="/tmp";
+  const ids=[],handlers=new Map(),named=new Map(),texts=[],keys=new Map(),ran=[],store={},sized=new Map();let focused=0,scanned=scan,pending,cwd="/tmp";
   const element=()=>{
     let id;
     const view=new Proxy({},{get:(_,key)=>(...args)=>{
       if(key==="id"){id=args[0];ids.push(id)}
       if(key==="on_click")handlers.set(id,args[0]);
       if(key==="on_key_down")keys.set(id,args[0]);
+      if(key==="h")sized.set(id,args[0]);
       if(key==="accessibility_label")named.set(id,args[0]);
       if(key==="child"&&typeof args[0]==="string")texts.push(args[0]);
       if(key==="when"&&args[0])args[1](view);
@@ -188,6 +189,25 @@ console.log("diff: separated words, Chinese, emoji, wrapped/split/unified, bound
   cwd="/other";ui.load(cx);ids.length=0;ui.render(cx);
   assert.deepEqual(ids.filter(id=>id.startsWith("commit-")),[]);
   cwd="/tmp";scanned=async()=>null;ui.pick=null;ui.load(cx);await pending;
+  // A wide panel puts the commits beside their files with every commit in sight; a narrow one stacks
+  // them and cuts the list mid-row, so more is plainly below.
+  const ten=Array.from({length:10},(_,i)=>({hash:String(i).repeat(40),subject:"commit "+i,time:1}));
+  const added={path:"a.txt",add:1,del:0,binary:false,fresh:false};
+  ui.repo={scope:"recent",files:[added],commits:ten,pick:null,base:"B",title:"T",args:["diff"]};
+  ui.width=680;ids.length=0;sized.clear();ui.render(cx);
+  assert.ok(ids.includes("review-lists")&&ids.includes("commit-9999999"));
+  assert.equal(sized.get("review-lists"),11*27+12,"All ten commits and the row for all of them fit");
+  ui.width=400;ids.length=0;sized.clear();ui.render(cx);
+  assert.ok(!ids.includes("review-lists"));
+  assert.equal(sized.get("review-commits"),161,"Stacked, the sixth row is cut in half");
+  // A change that only adds, or only removes, is drawn in one column: the other half would be empty.
+  ui.width=680;ui.file=added;
+  ui.data=parse("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n line\n+added\n");
+  assert.ok(ui.data.rows.length>0);
+  texts.length=0;ui.render(cx);assert.ok(texts.includes("B  →  T"));
+  ui.file={...added,del:1};texts.length=0;ui.render(cx);
+  assert.ok(!texts.includes("B  →  T")&&texts.includes("B")&&texts.includes("T"),"Both sides changed: side by side");
+  ui.repo=null;ui.file=null;ui.data=null;
   handlers.get("scope-work")({},cx);ids.length=0;ui.render(cx);
   assert.deepEqual(ids.filter(id=>id.startsWith("commit-")),[],"Only the recent comparison lists commits");
   // Esc closes the panel and hands the keyboard back to the terminal; other keys are left alone.

@@ -120,7 +120,9 @@ export default class Review extends View {
     if (ask !== this.asked) { this.asked = ask; if (Date.now() - ask < 2000) this.keys.focus(); }
     const t = theme(), repo = this.repo, files = repo?.files ?? [], file = this.file;
     const commits = this.scope === "recent" ? repo?.commits ?? [] : [];
-    const width = this.width / settings().zoom, split = width >= 500;
+    const width = this.width / settings().zoom;
+    // Side by side when there is room and both sides changed: a change that only adds or only removes would leave half the panel empty.
+    const split = width >= 500 && !(file && !(file.add > 0 && file.del > 0));
     const btn = (id, label, content, active, fn, tip = label) => h_flex().id(id).h(25).px(7).rounded(5).items_center().justify_center()
       .flex_none().text_size(12).cursor_pointer().accessibility_label(label).tooltip(tip)
       .text_color(active ? t.foreground : t.muted).when(active, el => el.bg(t.selected).font_medium())
@@ -133,6 +135,26 @@ export default class Review extends View {
       : !file ? (!repo.args ? repo.title : "No changes in this comparison.") : file.binary ? "Binary file · no text preview"
       : file.path.endsWith("/") ? "Nested repository · open it in its own workspace." : "No text changes to display.");
     const showCode = file && this.data?.rows.length > 0;
+    const rowsHigh = n => n*27+12;
+    // Wide enough, the commits sit beside their files and every one of them is in sight. Stacked, each
+    // list is cut mid-row so it is plain that more lies below.
+    const beside = commits.length>0 && width >= 620;
+    // Room for every commit row, and for six files when there are few commits.
+    const band = Math.min(Math.max(rowsHigh(commits.length+1), rowsHigh(Math.min(files.length,6))), 309);
+    const commitList = () => v_flex().id("review-commits").flex_none().overflow_y_scroll().p(6)
+      .children([null,...commits].map(c => h_flex().id("commit-"+(c ? c.hash.slice(0,7) : "all")).h(27).px(8).gap(7).items_center().rounded(5).flex_none().cursor_pointer()
+        .when((c?.hash ?? null)===this.pick, x => x.bg(t.selected)).hover(s=>s.bg(t.hover))
+        .tooltip(c ? c.subject+" · "+c.hash.slice(0,7) : "All of them as one comparison")
+        .on_click((_e,cx)=>{this.pick=c?.hash ?? null;this.load(cx);cx.notify();})
+        .child(div().flex_1().min_w(0).truncate().child(c ? c.subject : "All "+commits.length+" commits"))
+        .when(Boolean(c), x => x.child(div().flex_none().text_color(t.muted).child(ago(c.time))))));
+    const fileList = () => v_flex().id("review-files").flex_none().overflow_y_scroll().p(6)
+      .children(files.map(f => h_flex().id("file-"+f.path).h(27).px(8).gap(7).items_center().rounded(5).flex_none().cursor_pointer()
+        .when(f===file,x => x.bg(t.selected)).hover(s=>s.bg(t.hover)).tooltip(f.path)
+        .on_click((_e,cx)=>{this.load(cx,f.path);cx.notify();})
+        .child(div().text_color(f===file?t.accent:t.dim).child(glyph("file-text",13)))
+        .child(div().flex_1().min_w(0).truncate().child(f.path))
+        .child(f.fresh || f.binary ? div().text_color(t.muted).child(f.binary ? "Binary" : "New") : totals([f]))));
     return v_flex().id("review").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(12.5)
       .track_focus(this.keys).on_mouse_down("left", () => this.keys.focus())
       .on_key_down((e, cx) => { if (e.keystroke === "escape") { cx.stop_propagation(); this.dismiss(); } })
@@ -146,22 +168,11 @@ export default class Review extends View {
         .child(btn("close","Close review · Esc",glyph("x"),false,() => this.dismiss())))
       .child(h_flex().h(39).flex_none().items_center().px(7).gap(2).border_b(1).border_color(t.border)
         .children(modes.map(([mode,label,about]) => btn("scope-"+mode, label, label, this.scope===mode, cx => {this.scope=mode;this.pick=null;this.load(cx);}, about))))
-      .when(commits.length>0, el => el.child(v_flex().id("review-commits").h(Math.min(120,(commits.length+1)*27+12)).flex_none()
-        .overflow_y_scroll().p(6).border_b(1).border_color(t.border)
-        .children([null,...commits].map(c => h_flex().id("commit-"+(c ? c.hash.slice(0,7) : "all")).h(27).px(8).gap(7).items_center().rounded(5).flex_none().cursor_pointer()
-          .when((c?.hash ?? null)===this.pick, x => x.bg(t.selected)).hover(s=>s.bg(t.hover))
-          .tooltip(c ? c.subject+" · "+c.hash.slice(0,7) : "All of them as one comparison")
-          .on_click((_e,cx)=>{this.pick=c?.hash ?? null;this.load(cx);cx.notify();})
-          .child(div().flex_1().min_w(0).truncate().child(c ? c.subject : "All "+commits.length+" commits"))
-          .when(Boolean(c), x => x.child(div().flex_none().text_color(t.muted).child(ago(c.time))))))))
-      .when(files.length>0, el => el.child(v_flex().id("review-files").h(Math.min(161,files.length*27+12)).flex_none()
-        .overflow_y_scroll().p(6).border_b(1).border_color(t.border)
-        .children(files.map(f => h_flex().id("file-"+f.path).h(27).px(8).gap(7).items_center().rounded(5).flex_none().cursor_pointer()
-          .when(f===file,x => x.bg(t.selected)).hover(s=>s.bg(t.hover)).tooltip(f.path)
-          .on_click((_e,cx)=>{this.load(cx,f.path);cx.notify();})
-          .child(div().text_color(f===file?t.accent:t.dim).child(glyph("file-text",13)))
-          .child(div().flex_1().min_w(0).truncate().child(f.path))
-          .child(f.fresh || f.binary ? div().text_color(t.muted).child(f.binary ? "Binary" : "New") : totals([f]))))))
+      .when(beside, el => el.child(h_flex().id("review-lists").h(band).flex_none().items_stretch().border_b(1).border_color(t.border)
+        .child(commitList().w(Math.round(width*.42)).h_full().border_r(1).border_color(t.border))
+        .child(fileList().flex_1().min_w(0).h(rowsHigh(files.length)>band ? band-14 : band))))
+      .when(!beside && commits.length>0, el => el.child(commitList().h(Math.min(rowsHigh(commits.length+1),161)).border_b(1).border_color(t.border)))
+      .when(!beside && files.length>0, el => el.child(fileList().h(Math.min(rowsHigh(files.length),161)).border_b(1).border_color(t.border)))
       .when(Boolean(repo?.limited || this.data?.limited), el => el.child(div().px(12).py(4).text_color(t.blocked)
         .child([repo?.limited && "First 1,000 files",this.data?.limited && "Preview shortened · 3,000 rows / 400k characters / 4,096 per line"].filter(Boolean).join(" · "))))
       .when(Boolean(showCode), el => el.child(h_flex().h(32).items_center().flex_none().bg(t.chrome).text_size(11.5).text_color(t.muted)
