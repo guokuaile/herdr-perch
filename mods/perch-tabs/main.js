@@ -176,11 +176,11 @@ export default class Tabs extends View {
       .child(button("settings", "settings", "Settings", () => run("app.settings"))
         .when(!!update, el => el.child(div().absolute().top(2).right(2).size(6).rounded_full().bg(t.accent))))
       .child(button("machine", "server", "Add machine", () => run("mod.open", { name: "machine-add" })))
+      .child(this.monitor.badge(space, cx, width >= 408, t, panelButton))
       .child(h_flex().min_w(0).flex_1().overflow_hidden().gap(13).pl(6).items_center()
         .when(width > 290 && !!space?.machine, el => el.child(info("server", space.machine).max_w(164)))
         .when(width > 570 && !!space?.branch, el => el.child(info("branch", space.branch).max_w(152))))
-      .child(panelButton("review", "Review", "mods/workspace-chrome/git-compare.svg"))
-      .child(this.monitor.badge(space, cx, width >= 408, t, panelButton));
+      .child(panelButton("review", "Review", "mods/workspace-chrome/git-compare.svg"));
   }
 
   render(cx) {

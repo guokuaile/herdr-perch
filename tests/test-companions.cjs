@@ -260,10 +260,11 @@ for(glass of ["glass10","glass20","glass30","glassOff"])for(const px of [948,256
   assert.deepEqual(pics.slice(0,2),['mods/workspace-chrome/settings.svg','mods/workspace-chrome/server.svg']);
   assert(!labels.some(v=>/This computer|\d+ agents?|\d+ waiting/.test(v)));
   assert.equal(labels.includes(footerSpace.branch),px>570);
+  assert.deepEqual(pics.slice(2),['monitor',...(px>570?['branch']:[]),'git-compare'].map(n=>'mods/workspace-chrome/'+n+'.svg'));
   handlers.get('settings')();handlers.get('machine')();
   assert.deepEqual(invoked.splice(0),[['app.settings',undefined],['mod.open','machine-add']]);
   // Monitor shares the stack with Review. No Files or Changes buttons.
-  assert.deepEqual([...handlers.keys()].filter(k=>k.startsWith('panel-')),['panel-review','panel-monitor']);
+  assert.deepEqual([...handlers.keys()].filter(k=>k.startsWith('panel-')),['panel-monitor','panel-review']);
   handlers.get('panel-monitor')();
   assert.deepEqual(invoked.splice(0),[['layout.resize',px===948?344:284],['layout.select','monitor'],['layout.show','panel']]);
   assert.deepEqual(asked.splice(0),['perch.monitor.focus']);
@@ -297,7 +298,7 @@ for(glass of ["glass10","glass20","glass30","glassOff"])for(const px of [948,256
   handlers.get('panel-monitor')();
   assert.deepEqual(invoked.splice(0),[['layout.resize',378],['layout.select','monitor'],['layout.show','panel']]);
 }
-console.log('Footer: local and remote labels, Review then Monitor, compact defaults, independent resizing and focus OK');
+console.log('Footer: local and remote labels, Monitor left of the branch, Review on the right, compact defaults, independent resizing and focus OK');
 for(const src of [source('workspaces'),mod('perch-agents')]){
   assert.doesNotMatch(src,/setShared\("(?!perch\.)/);
 }

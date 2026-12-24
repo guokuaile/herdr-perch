@@ -21,9 +21,19 @@ const data={jobs:[{id:"build1",address:"t1",name:"mod",running:true,start:1,pass
   core:12345,notes:[],warnings:[],reports:[]};
 const persisted=new Map(),labels=[],clicks=new Map(),events=[],calls=[];
 let keydown,task,timer,network=null,fail=false,platform='linux',wsl=false;
+const attached=new WeakSet();
 function el(){
  let id;
  const e=new Proxy({}, {get:(_,k)=>(...args)=>{
+   assert(!attached.has(e),'cannot change a mounted GPUI element');
+   if(k==="child"||k==="children"){
+     for(const child of k==="child"?[args[0]]:args[0]){
+       if(child && typeof child==="object"){
+         assert(!attached.has(child),'GPUI elements are single-use');
+         attached.add(child);
+       }
+     }
+   }
    if(k==="id") id=args[0];
    if(k==="on_click")clicks.set(id,args[0]);
    if(k==="on_key_down")keydown=args[0];
@@ -37,7 +47,14 @@ const after=[];
 let showing=true;
 const ctx={timer:{after(ms,fn){after.push(fn)},every(ms,fn){timer=fn;return{cancel(){timer=null}}}},spawn:(fn)=>{task=fn(ctx)},
   focus_handle:()=>({focus:()=>events.push('focus')}),notify(){},stop_propagation(){}};
-const host={svg:el,div:el,h_flex:el,v_flex:el,checking:()=>false,appHome:()=>'/demo',theme:()=>({}),
+const painted=[];
+function path(width){
+  const points=[];
+  return {move_to(...p){points.push(p);return this},line_to(...p){points.push(p);return this},
+    close(){return this},build(){return {width,points}}};
+}
+const host={PathBuilder:{stroke:path,fill:()=>path(0)},Background:{solid:()=>({opacity(){return '#000000'}})},
+ svg:el,div:el,h_flex:el,v_flex:el,checking:()=>false,appHome:()=>'/demo',theme:()=>({}),
  settings:()=>({wsl}),window:()=>({platform,visible,active}),spaces:()=>[space],focused:()=>({pane:"p1"}),
  shared:k=>persisted.get(k),setShared:(k,v)=>persisted.set(k,v),run:(key,args)=>events.push([key,{...args}]),
  terminals:()=>terminals,panes:()=>panes,hc:async()=>({code:0,stdout:'{"pid":12}'}),
@@ -50,12 +67,19 @@ const host={svg:el,div:el,h_flex:el,v_flex:el,checking:()=>false,appHome:()=>'/d
    if(network)await network;
    return {code:fail?2:0,stdout:JSON.stringify(data)};
  }};
+host.window.paint_path=(p,color)=>{
+  assert(p.points.length>1);
+  for(const pair of p.points)for(const n of pair)assert(Number.isFinite(parseFloat(n)),'invalid path coordinate');
+  painted.push(p);return el();
+};
 const {SessionMonitor,counts,members}=vm.runInNewContext(source+'\n;({SessionMonitor,counts,members})',host);
 const panel=new SessionMonitor(ns,true,ctx,()=>showing);
 const render=()=>{clicks.clear();labels.length=0;panel.render(ctx)};
 const click=async id=>{assert(clicks.has(id),id);clicks.get(id)({},ctx);await task;render()};
 (async()=>{
  const now=Date.now();
+ let stamp=now;
+ host.Date=class extends Date {static now(){return stamp;}};
  persisted.set(ns+'.monitor.focus',now-1);
  render();await task;render();
  assert.deepEqual(events,[],"The host forbids focusing during render");
@@ -66,7 +90,51 @@ const click=async id=>{assert(clicks.has(id),id);clicks.get(id)({},ctx);await ta
  assert(labels.includes("ForkedBooter × 1"));assert(labels.includes("133"));
  await click('fold-t1-ForkedBooter');assert(!labels.includes("133"));
  assert.equal(counts(data,[]).failures,2);
+ assert.equal(panel.history.length,1,'repainting cannot create new samples');
+ assert(!painted.length,'one sample is not a trend');
+ stamp+=6000;await click('mon-refresh');
+ assert.equal(panel.history.length,2);
+ assert(painted.some(p=>p.width===2),'trend stroke');
+ terminals[0].foreground.pid=122;
+ stamp+=6000;render();await task;render();
+ assert.equal(panel.history.length,3,'a command within the same terminal keeps the trend');
+ terminals[0].pid=data.sessions[0].pid=123;
+ stamp+=6000;render();await task;render();
+ assert.equal(panel.history.length,1,'a replacement terminal must start a fresh series');
+ stamp+=2000;await click('mon-tests');
+ stamp+=2000;await click('mon-resources');
+ assert.equal(panel.history.length,2,'brief tab visits preserve the recent trend');
+ showing=false;timer(ctx);showing=true;
+ stamp+=5000;render();await task;render();
+ assert.equal(panel.history.length,3,'briefly switching panels does not erase the trend');
+ const tail=data.sessions.pop();
+ stamp+=6000;await click('mon-refresh');assert.equal(panel.history.length,0,'do not graph incomplete RSS');
+ data.sessions.push(tail);
+ stamp+=6000;await click('mon-refresh');
+ const first=panel.history[0].at;
+ for(let i=0;i<40;i++){stamp+=6000;await click('mon-refresh')}
+ assert.equal(panel.history.length,30);assert(panel.history[0].at>first);
+ stamp+=60000;await click('mon-refresh');assert.equal(panel.history.length,1,'no line across a long idle gap');
+ stamp+=6000;space={...space,id:'other'};render();await task;render();
+ assert.equal(panel.history.length,1,'workspaces have independent samples');
+ painted.length=0;
  await click('mon-see-tests');assert(labels.includes('failureA'));
+ assert.equal(panel.history.length,1,'test reports do not add samples');
+ assert(labels.includes('13'));assert(!labels.includes('25'),'exclude stale reports from live totals');
+ assert.equal(painted.filter(p=>p.width===8).length,3,'pass, fail, skip arcs');
+ const jobs=data.jobs;
+ data.jobs=[{...jobs[0],passed:200,failed:0,skipped:0,errors:[]}];
+ painted.length=0;await click('mon-refresh');
+ assert.equal(painted.filter(p=>p.width===8).length,1,'a full circle must not draw empty slices');
+ const ring=painted.find(p=>p.width===8).points;
+ assert(Math.hypot(...ring[0].map((x,i)=>x-ring.at(-1)[i]))<.01,'single slice is closed');
+ data.jobs=[{...jobs[0],passed:500,failed:1,skipped:0}];
+ await click('mon-refresh');assert(labels.includes('<1%'));assert(labels.includes('>99%'));
+ data.jobs=[{...jobs[0],passed:0,failed:0,skipped:0,updated:0,errors:[]}];
+ painted.length=0;await click('mon-refresh');assert(!painted.length);assert(labels.includes('等待构建写出测试报告。'));
+ data.jobs=[];painted.length=0;await click('mon-refresh');
+ assert(!painted.length);assert(labels.includes('暂无测试报告'));
+ data.jobs=jobs;await click('mon-refresh');
  await click('mon-source');assert(labels.some(s=>s.includes('check access')));
  await click('mon-next');assert(labels.includes('failureB'));assert(!labels.includes('failureA'));
  await click('job-1');assert(!clicks.has("mon-locate"));
@@ -74,6 +142,7 @@ const click=async id=>{assert(clicks.has(id),id);clicks.get(id)({},ctx);await ta
  assert.deepEqual(events.splice(0),[['layout.hide',{id:'panel'}],['pane.focus',{pane:'p1'}]]);
  keydown({keystroke:'right'},ctx);await task;render();
  assert(labels.includes('+new'));
+ assert(labels.includes('相隔 18 秒'));assert(labels.some(x=>x.includes('sid1')));
  await click('fold-first');assert(!labels.includes('+new'));
  await click('mon-ignore-first');assert(!labels.includes('One.java'));
  assert.equal(counts(data,panel.ignored()).conflicts,0);
@@ -97,6 +166,7 @@ const click=async id=>{assert(clicks.has(id),id);clicks.get(id)({},ctx);await ta
  badge();await task;labels.length=0;badge();
  assert(labels.includes("⚠"),"footer must show an unavailable sample");
  assert.equal(members({...space,machine:""}).length,3,"empty local machine ID must work");
+ assert.equal(footer.history.length,0);
  footer.close();
- console.log('Monitor: scope, totals, failures, source, diff, ignore/restore, both jumps, keyboard, remote isolation, launcher and errors OK');
+ console.log('Monitor: RSS samples, report arcs, write timeline, GPUI ownership, scope, totals, failures, source, diff, ignore/restore, both jumps, keyboard, remote isolation, launcher and errors OK');
 })().catch(e=>{console.error(e);process.exitCode=1});

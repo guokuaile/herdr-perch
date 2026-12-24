@@ -1,4 +1,4 @@
-import { div, svg } from "gpui-kit";
+import { div, svg, PathBuilder, Background } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, checking, exec, focused, hc, panes, run, settings, shared, setShared, spaces, terminals, theme, window } from "herdr";
 
@@ -17,6 +17,24 @@ const detail = (s,t) => txt(s,t.muted,11.8).flex_none();
 const section = t => v_flex().p(13).gap(9).flex_none().min_w(0).border_b(1).border_color(t.border);
 const provider = s => /claude/i.test(s) ? "claude" : /codex/i.test(s) ? "codex" : "";
 const label = s => s.provider === "claude" ? "Claude Code" : s.provider === "codex" ? "Codex" : s.name || "Terminal";
+
+const dot = color => div().size(7).flex_none().rounded(4).bg(color);
+const paint = (path,color) => globalThis.window.paint_path(path.build(),color).absolute().top(0).left(0).size_full();
+
+function meter(values,colors,t) {
+  const bar=h_flex().h(5).rounded(3).overflow_hidden().bg(t.border);
+  const total=values.reduce((a,b)=>a+b,0);
+  values.forEach((n,i)=>{
+    if (n>0) bar.child(div().h_full().flex_basis(0).flex_grow(100*n/total).bg(colors[i]));
+  });
+  return bar;
+}
+
+function emptyView(icon,heading,caption,t) {
+  return v_flex().flex_none().items_center().px(22).py(32).gap(9).text_center()
+    .child(glyph(icon).size(23).text_color(t.muted)).child(title(heading,t))
+    .child(txt(caption,t.muted));
+}
 
 function members(space) {
   if (!space || space.machine) return [];
@@ -97,7 +115,7 @@ export class SessionMonitor {
   constructor(ns, panel, cx, shown) {
     this.shown=shown;
     this.ns=ns; this.panel=panel; this.view="resources";
-    this.folded=new Set(); this.due=0;
+    this.folded=new Set(); this.due=0; this.history=[];
     if (panel) this.keys=cx.focus_handle();
     if (!checking()) this.clock=cx.timer.every(1600,cx=>{
       if (this.panel && !shown()) { this.data=null;this.due=0;return; }
@@ -112,7 +130,7 @@ export class SessionMonitor {
     if (this.closed || (this.panel && !this.shown()) || checking() || !space || space.machine || this.loading) return;
     const list=members(space), key=JSON.stringify(list), id=space.id, view=this.panel?this.view:"";
     if (!list.length) {
-      this.key=key;this.data=null;this.error=null; this.due=Date.now()+3500; this.empty=true; cx.notify(); return;
+      this.key=key;this.data=null;this.history=[];this.error=null; this.due=Date.now()+3500; this.empty=true; cx.notify(); return;
     }
     if (!force && Date.now()<this.due && this.key===key) return;
     this.key=key;this.loading=true;this.empty=false;
@@ -123,11 +141,24 @@ export class SessionMonitor {
         const data=await sample(this.ns,list,view);
         if (!current()) return;
         this.error=null;this.data=data;
+        if (view==="resources") {
+          // Sample on successful collection only. Do not connect gaps or partial process trees.
+          const at=Date.now(), rss=sum(data.sessions,"rss"), prev=this.history[this.history.length-1];
+          // A new command or directory does not change which terminals we measure.
+          const scope=data.sessions.map(s=>s.address+":"+s.pid).sort().join(",");
+          if (prev && (scope!==this.scope || at<=prev.at || at-prev.at>20000)) this.history=[];
+          this.scope=scope;
+          if (data.sessions.length!==list.length) this.history=[];
+          else {
+            this.history.push({at,rss});
+            if (this.history.length>30) this.history.shift();
+          }
+        }
         this.due=Date.now()+(this.panel?5000:17500);
       } catch (e) {
         if (current()) {
           this.error="采集失败，请检查 Python 3.9+ 和本机进程访问权限。";
-          this.data=null;this.due=Date.now()+20000;
+          this.data=null;this.history=[];this.due=Date.now()+20000;
         }
       } finally {
         this.loading=false;
@@ -138,7 +169,7 @@ export class SessionMonitor {
 
   sync(space,cx) {
     if (this.id!==space?.id) {
-      this.id=space?.id;this.data=null;this.error=null;this.empty=false;
+      this.id=space?.id;this.history=[];this.data=null;this.error=null;this.empty=false;
       this.job=null;this.index=0;this.source=false;this.folded.clear();this.due=0;
     }
     if (checking() || !space || space.machine || !cx || !window()?.visible) return;
@@ -187,13 +218,16 @@ export class SessionMonitor {
     this.data=null;this.error=null;this.load(cx,true);
   }
 
-  fold(key, text, value, t, content, expanded=false) {
+  fold(key, text, value, t, content, expanded=false, share=null) {
     const open=this.folded.has(key)!==expanded;
     const row=flex().id("fold-"+key).h(26).rounded(4).cursor_pointer().hover(e=>e.bg(t.hover))
       .accessibility_label(text).on_click((_e,cx)=>{
         if (this.folded.has(key)) this.folded.delete(key); else this.folded.add(key);
         cx.notify();
-      }).child(glyph(open?"chevron-down":"chevron-right")).child(line(text,t.foreground)).child(txt(value,t.muted));
+      }).child(glyph(open?"chevron-down":"chevron-right")).child(line(text,t.foreground))
+      .when(share!==null,e=>e.child(meter([share,1-share],[t.accent,t.border],t).w(64).flex_none()
+        .tooltip("占工作区 RSS 的 "+(share*100).toFixed(1)+"%")))
+      .child(txt(value,t.muted).flex_none().when(share!==null,e=>e.w(58).text_right()));
     return v_flex().flex_none().gap(3).child(row).when(open,e=>e.child(content()));
   }
 
@@ -201,22 +235,38 @@ export class SessionMonitor {
     const body=v_flex().flex_none();
     const total=sum(d.sessions,"rss");
     const processes=d.sessions.flatMap(s=>s.processes);
-    const groups=["Maven","ForkedBooter"];
-    const parts=groups.map(n=>sum(processes.filter(p=>p.name===n),"rss"));
-    parts.push(total-parts[0]-parts[1]);
-    const colors=[t.accent,t.ansi6,t.ansi5];
-    const bar=h_flex().h(5).flex_none().rounded(3).overflow_hidden();
-    const summary=section(t).child(detail("当前工作区内存 · RSS 合计",t))
-      .child(flex().child(txt(memory(total),t.foreground,25).font_semibold())
-        .child(div().flex_1()).child(detail(d.sessions.length+" 个终端 · "+processes.length+" 个进程",t)));
-    const legend=flex();
-    parts.forEach((n,i)=>{
-      if (!n) return;
-      bar.child(div().h_full().flex_1().flex_grow(n/total).bg(colors[i]));
-      legend.child(line(["Maven","测试 JVM","其他"][i]+" "+memory(n),colors[i]));
-    });
-    body.child(summary.child(bar).child(legend));
-    const sessions=section(t).child(title("按终端查看",t));
+    const summary=section(t).gap(7)
+      .child(flex().child(dot(t.ansi6)).child(fill(title("工作区内存",t))).child(detail(d.sessions.length+" 个终端   "+processes.length+" 个进程",t)));
+    const current=flex().child(txt(memory(total),t.foreground,26).font_semibold()).child(detail("RSS",t));
+    const points=this.history, peak=Math.max(0,...points.map(p=>p.rss));
+    if (points.length>1) current.child(div().flex_1()).child(detail("峰值 "+memory(peak),t));
+    summary.child(current);
+    if (points.length>1) {
+      const first=points[0].at, last=points[points.length-1].at;
+      const chart=v_flex().relative().h(62).flex_none().justify_between().accessibility_label("工作区 RSS 趋势，峰值 "+memory(peak));
+      for (let i=0;i<3;i++) chart.child(div().h(1).bg(t.border));
+      const edge=PathBuilder.stroke(2), area=PathBuilder.fill().move_to("0%",62);
+      points.forEach(({at,rss},i)=>{
+        const x=(100*(at-first)/(last-first))+"%", y=60-54*rss/Math.max(peak,1);
+        if (i) edge.line_to(x,y); else edge.move_to(x,y);
+        area.line_to(x,y);
+      });
+      chart.child(paint(area.line_to("100%",62).close(),Background.solid(t.ansi6).opacity(.12)))
+        .child(paint(edge,t.ansi6));
+      summary.child(chart).child(flex().justify_between().child(detail(time(first/1000),t)).child(detail(time(last/1000),t)));
+    }
+    const maven=sum(processes.filter(p=>p.name==="Maven"),"rss");
+    const jvm=sum(processes.filter(p=>p.name==="ForkedBooter"),"rss");
+    if (maven || jvm) {
+      const parts=[maven,jvm,total-maven-jvm], colors=[t.accent,t.ansi5,t.dim];
+      summary.child(meter(parts,colors,t).flex_none());
+      parts.forEach((value,i)=>{
+        if (value) summary.child(flex().child(dot(colors[i])).child(line(["Maven","测试 JVM","其他"][i],t.muted))
+          .child(txt(memory(value),t.foreground)));
+      });
+    }
+    body.child(summary);
+    const sessions=section(t).gap(6).child(flex().child(fill(title("终端占用",t))).child(detail("按内存排序",t)));
     for (const [i,s] of [...d.sessions].sort((a,b)=>b.rss-a.rss).entries()) {
       const list=new Map();
       for (const p of s.processes) {
@@ -239,7 +289,7 @@ export class SessionMonitor {
         }
         return rows.child(flex().child(detail("CPU "+s.cpu+"%",t)).child(div().flex_1())
           .child(command("focus-"+s.address,"定位 "+label(s)+" ↗",t,()=>this.jump(s.address))));
-      },i===0));
+      },i===0,total?s.rss/total:0));
     }
     body.child(sessions);
     const count=d.jobs.filter(j=>j.running).length;
@@ -253,24 +303,48 @@ export class SessionMonitor {
   tests(t,d) {
     const body=v_flex().flex_none(), running=d.jobs.filter(j=>j.running), recent=d.jobs.filter(j=>!j.running);
     const jobs=running.length?running:recent, good=sum(jobs,"passed"), bad=sum(jobs,"failed"), skipped=sum(jobs,"skipped");
-    const header=section(t).child(title(running.length?"构建中 · "+running.length+" 组":"近期测试报告",t))
-      .child(flex().child(txt(good+" 通过",t.ansi2,16)).child(txt(bad+" 失败",bad?t.ansi1:t.muted,16)).child(detail(skipped+" 跳过",t)));
-    if (good+bad+skipped) header.child(h_flex().h(4).flex_none().overflow_hidden().rounded(2)
-      .children([good,bad,skipped].map((v,i)=>div().h_full().flex_1().flex_grow(v/(good+bad+skipped)).bg([t.ansi2,t.ansi1,t.dim][i]))));
-    body.child(header.child(detail(running.length?"仅汇总当前构建已写出的报告。":"最近 30 分钟内更新的报告，未关联运行中会话。",t)));
-    if (!d.jobs.length) return body.child(section(t).child(detail("暂无报告。支持 Maven Surefire、Failsafe 和 Gradle test 的 JUnit XML。",t)));
+    const total=good+bad+skipped, colors=[t.ansi2,t.ansi1,t.dim];
+    if (!d.jobs.length) return emptyView("file-text","暂无测试报告",
+      "这里显示近 30 分钟内 Maven Surefire、Failsafe 和 Gradle test 生成的 JUnit XML 报告。",t);
+    const header=section(t).child(title(running.length?"构建中 · "+running.length+" 组":"近期测试报告",t));
+    if (total) {
+      const ring=v_flex().relative().size(86).flex_none().items_center().justify_center()
+        .accessibility_label("已报告 "+total+" 个用例");
+      const legend=v_flex().min_w(0).flex_1().gap(8);
+      let start=-Math.PI/2;
+      [good,bad,skipped].forEach((value,i)=>{
+        const text=["通过","失败","跳过"][i];
+        const share=value/total;
+        const percent=share>0 && share<.01?"<1%":share<1 && share>.99?">99%":Math.round(share*100)+"%";
+        legend.child(flex().child(dot(colors[i])).child(line(text,t.muted))
+          .child(txt(value,t.foreground,13).font_semibold()).child(txt(percent,t.muted,11.5).w(38).text_right()));
+        if (!value) return;
+        const arc=PathBuilder.stroke(8), steps=Math.ceil(share*80);
+        for (let k=0;k<=steps;k++) {
+          const a=start+2*Math.PI*share*k/steps;
+          const x=43+37*Math.cos(a), y=43+37*Math.sin(a);
+          if (k) arc.line_to(x,y); else arc.move_to(x,y);
+        }
+        ring.child(paint(arc,colors[i]));
+        start+=2*Math.PI*share;
+      });
+      ring.child(txt(total,t.foreground,total>9999?12:18).font_semibold()).child(detail("用例",t));
+      header.child(flex().gap(18).child(ring).child(legend));
+    }
+    body.child(header.child(detail(running.length?"仅统计本轮构建已写出的报告。":"近 30 分钟的报告，未关联运行中的会话。",t)));
     const picked=d.jobs.find(j=>j.id===this.job) || jobs.find(j=>j.failed) || jobs[0];
     for (const group of [running,recent]) {
       if (!group.length) continue;
       const list=section(t).child(flex().child(fill(title(group===running?"测试分组":"近期报告",t))).child(detail("通过 / 失败",t)));
       for (const j of group) {
         const idx=d.jobs.indexOf(j);
-        list.child(flex().id("job-"+idx).h(29).px(6).rounded(5).cursor_pointer().accessibility_label(j.name)
+        list.child(v_flex().id("job-"+idx).flex_none().gap(5).p(7).rounded(6).cursor_pointer().accessibility_label(j.name)
           .when(j===picked,e=>e.bg(t.selected)).hover(e=>e.bg(t.hover))
           .on_click((_e,cx)=>{this.job=j.id;this.index=0;this.source=false;cx.notify();})
-          .child(line(j.name,t.foreground))
+          .child(flex().child(line(j.name,t.foreground))
           .child(detail(j.running?Math.max(0,Math.floor((Date.now()/1000-j.start)/60))+"m · "+(j.address||"并行"):time(j.updated),t))
-          .child(txt(j.passed+" / "+j.failed,j.failed?t.ansi1:t.muted)));
+          .child(txt(j.passed+" / "+j.failed,j.failed?t.ansi1:t.muted).min_w(56).text_right()))
+          .child(meter([j.passed,j.failed,j.skipped],colors,t).h(4).flex_none()));
       }
       body.child(list);
     }
@@ -299,23 +373,26 @@ export class SessionMonitor {
   conflicts(t,d) {
     const list=v_flex().flex_none();
     const ignored=this.ignored(), shown=d.conflicts.filter(c=>!ignored.includes(c.key));
-    if (!shown.length) list.child(section(t).child(title(d.conflicts.length?"已忽略本次提醒":"暂无可确认的同时写入",t))
-      .child(detail("核对最近 15 分钟内的成功写入。两个会话在 2 分钟内写入同一工作树的同一文件时提醒。",t)));
+    if (!shown.length) list.child(emptyView("git-compare",d.conflicts.length?"已忽略本次提醒":"暂无同文件写入提醒",
+      "检查最近 15 分钟内的成功写入。两个会话在 2 分钟内写入同一工作树的同一文件时提醒。",t));
     if (shown.length<d.conflicts.length) list.child(section(t).child(flex().child(command("restore","恢复忽略的提醒",t,()=>{
       setShared(this.ns+".monitor.ignored",ignored.filter(k=>!d.conflicts.some(c=>c.key===k)));
     }))));
     for (const c of shown) {
       const key=c.key, card=section(t);
-      card.child(txt(c.events.length+" 个会话修改了同一文件",t.blocked,13).font_semibold())
-        .child(lineText(c.file.split("/").pop(),t.foreground))
-        .child(lineText(c.root+" / "+c.file,t.muted));
       const delta=Math.round(c.events[c.events.length-1].time-c.events[0].time);
-      card.child(flex().child(fill(title("写入记录",t))).child(detail("相隔 "+delta+" 秒",t)));
+      card.child(flex().child(glyph("file-text")).child(fill(title(c.file.split("/").pop(),t)).tooltip(c.file))
+        .child(detail("相隔 "+delta+" 秒",t))).child(lineText(c.root+" / "+c.file,t.muted));
+      const timeline=v_flex().flex_none().relative();
+      timeline.child(div().absolute().top(15).bottom(15).left(5).w(1).bg(t.dim));
       for (const [i,e] of c.events.entries()) {
-        card.child(flex().child(line(label(e)+" · "+e.session,t.foreground))
+        const color=e.provider==="claude"?t.blocked:t.accent;
+        const marker=div().size(11).flex_none().rounded(6).bg(color).border(2).border_color(t.background);
+        timeline.child(flex().h(30).child(marker).child(line(label(e)+" · "+e.session,t.foreground))
           .child(detail(time(e.time),t))
           .child(command("jump-"+key+i,"定位 ↗",t,()=>this.jump(e.address))));
       }
+      card.child(timeline);
       if (c.diff.length) card.child(this.fold(key,"工作文件与 HEAD","最多 25 行",t,()=>{
         const lines=c.diff.map(s=>[s,s.startsWith("+")?t.ansi2:s.startsWith("-")?t.ansi1:t.muted]);
         return codeLines(lines,t);
@@ -356,10 +433,14 @@ export class SessionMonitor {
       .child(title("Monitor",t)).child(line(space?.name||"",t.muted))
       .child(command("refresh",this.loading?"…":"刷新",t,cx=>this.load(cx,true)))
       .child(command("close","关闭",t,()=>this.dismiss())));
-    box.child(flex().h(38).px(6).border_b(1).border_color(t.border).justify_between().gap(1)
+    box.child(flex().h(34).px(8).border_b(1).border_color(t.border).gap(3)
       .children(views.map((key,i)=>{
         const n=i===1?count?.failures:i===2?count?.conflicts:0;
-        const tab=command(key,names[i],t,cx=>this.select(key,cx),this.view===key).px(4).gap(3).text_size(12);
+        const active=this.view===key;
+        const tab=flex().id("mon-"+key).flex_1().h_full().justify_center().gap(3).text_size(12).cursor_pointer()
+          .accessibility_label(names[i]).text_color(active?t.foreground:t.muted).border_b(2)
+          .border_color(active?t.accent:"#00000000").hover(e=>e.bg(t.hover))
+          .on_click((_e,cx)=>{this.select(key,cx);cx.notify();}).child(names[i]);
         if (n) tab.child(txt(String(n),i===1?t.ansi1:t.blocked,11));
         return tab;
       })));
