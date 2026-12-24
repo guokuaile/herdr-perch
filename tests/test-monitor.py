@@ -130,22 +130,52 @@ class UsageTests(unittest.TestCase):
         writes.collect([row],{42:[paths[0],unrelated]},self.now,False,set(),home=home,usage_detail=True)
         self.assertEqual(row['usage']['total'],25)
 
+    def test_codex_root_and_nested_helpers_share_a_process(self):
+        home=self.path.parent.resolve()
+        ids=[f'{n:08d}-1111-1111-1111-111111111111' for n in range(5)]
+        def rollout(i,parent):
+            source='cli' if parent is None else dict(subagent=dict(thread_spawn=dict(parent_thread_id=ids[parent])))
+            meta=dict(type='session_meta',timestamp=stamp(self.now-10),payload=dict(id=ids[i],source=source))
+            usage=dict(total_tokens=20+i,input_tokens=16+i,output_tokens=4)
+            count=dict(timestamp=stamp(self.now-1),type='event_msg',payload=dict(type='token_count',
+                       info=dict(total_token_usage=usage)))
+            path=home/'.codex'/'sessions'/('rollout-'+ids[i]+'.jsonl')
+            write(path,json.dumps(meta)+'\n'+json.dumps(count)+'\n')
+            return str(path)
+
+        row=dict(provider='codex',front=42,address='t1')
+        def total(opened):
+            writes.collect([row],{42:opened},self.now,False,set(),home=home,usage_detail=True)
+            return row.get('usage',{}).get('total')
+
+        a,b,c,d=rollout(0,None),rollout(1,0),rollout(2,1),rollout(3,0)
+        with patch.object(writes,'writes',wraps=writes.writes) as reader:
+            self.assertEqual(total([d,c,b,a]),20)
+            self.assertEqual(reader.call_count,4)
+        self.assertEqual(total([a,b,c,d]),20)
+        self.assertIsNone(total([a,b,c,d,rollout(4,None)]))
+        self.assertIsNone(total([a,c]))
+        self.assertIsNone(total([b]))
+        self.assertIsNone(total([a,b,rollout(2,3),rollout(3,2)]))
+
     def test_unknown_or_ambiguous_attribution(self):
         self.rows(dict(timestamp=stamp(self.now-1),type='assistant',sessionId=SID1,
                        message=dict(id='m',usage=dict(input_tokens=-1,output_tokens=4))))
         self.assertIsNone(self.usage(SID1,'claude'))
         rows=[dict(provider='codex',front=42,address='t1')]
-        with patch.object(writes,'codex_logs',return_value=iter([(SID1,self.path,None),(SID2,self.path,None)])):
+        with patch.object(writes,'codex_logs',return_value=iter([(SID1,self.path,None,'cli'),(SID2,self.path,None,'cli')])):
             writes.collect(rows,{42:[str(self.path)]},self.now,False,set(),usage_detail=True)
         self.assertNotIn('usage',rows[0])
 
     def test_resource_usage_shares_one_bounded_read_and_idle_session(self):
         event=dict(timestamp=stamp(self.now-3600),type='event_msg',payload=dict(type='token_count',
                    info=dict(total_token_usage=dict(total_tokens=13,input_tokens=10,output_tokens=3,cached_input_tokens=7))))
-        self.rows(event)
+        home=self.path.parent.resolve()
+        self.path=home/'.codex'/'sessions'/('rollout-'+SID1+'.jsonl')
+        self.rows(dict(type='session_meta',timestamp=stamp(self.now-7200),payload=dict(id=SID1,source='cli')),event)
         rows=[dict(provider='codex',front=42,address='t1',since=self.now-7200)]
-        with patch.object(writes,'codex_logs',return_value=iter([(SID1,self.path,None)])),patch.object(writes,'writes',wraps=writes.writes) as reader:
-            hits=writes.collect(rows,{42:[str(self.path)]},self.now,False,set(),usage_detail=True)
+        with patch.object(writes,'writes',wraps=writes.writes) as reader:
+            hits=writes.collect(rows,{42:[str(self.path)]},self.now,False,set(),home=home,usage_detail=True)
             self.assertEqual(reader.call_count,1)
         self.assertEqual(hits,[])
         self.assertEqual(rows[0]['usage']['total'],13)

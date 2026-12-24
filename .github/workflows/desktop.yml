@@ -22,7 +22,7 @@ jobs:
           - runner: windows-2025
             target: windows-x86_64
             sha: f3aa46d831b820315c5df0a07be39cbe7e88adbc0c5fbd648ab3c357806621f1
-          - runner: macos-15
+          - runner: macos-26
             target: macos-aarch64
             sha: 059211c15036c5c71ae5c8dd6b7f628c787d60cfd1d189314f50c88d6a2345dc
     steps:

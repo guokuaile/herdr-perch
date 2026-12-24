@@ -36,7 +36,7 @@ Only this view requests per-session token counts. The reader reuses the edit che
 | Reading | Interpretation |
 | --- | --- |
 | Claude Code | Count each main-session assistant message ID once. Input includes cache reads and cache creation. `片段` marks an incomplete subtotal. |
-| Codex | Use the latest valid cumulative count. Cache hits are part of input. If a later count fails validation, `上次有效` retains the earlier value and its timestamp. |
+| Codex | Use the latest valid cumulative count from the main CLI thread. When several logs are open, all helpers must trace back to one root by parent thread ID. Never add their totals to the root. Cache hits are part of input. If a later count fails validation, `上次有效` retains the earlier value and its timestamp. |
 | `*` or `—` | Select a starred row to see its scope. A dash means no reliable measurement was available. |
 | Inbox account usage | Shared quota snapshots from local Codex records or the optional Claude status cache at `$TMPDIR/claude-agent-state/rate-limits.json`. The inbox marks snapshots older than ten minutes as historical and hides reset windows and snapshots older than 24 hours. |
 

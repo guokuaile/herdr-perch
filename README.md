@@ -59,7 +59,7 @@ Click the **monitor icon at bottom left**. When space allows, the footer shows m
 | **Tests** | The failed assertion expected 89 and got 99. Jump to the build or inspect the source line. Counts come from Maven Surefire, Failsafe and Gradle JUnit XML reports received so far. |
 | **Conflicts** | Two sessions edited `pricing.ts` 34 seconds apart. Inspect the diff against HEAD and jump to either writer. An alert alone cannot establish that one edit overwrote another. |
 
-`—` means there is no reliable reading. An asterisk marks a partial Claude log or the last valid Codex reading. Select the row for its scope and timestamp. Session tokens measure recorded work. **Account usage** in the inbox shows separate, shared rate-limit snapshots. Neither is a bill.
+`—` means there is no reliable reading. An asterisk marks a partial Claude log or the last valid Codex reading. Select the row for its scope and timestamp. For Codex with helpers, the count covers the main thread only. **Account usage** in the inbox shows separate, shared rate-limit snapshots. Neither is a bill.
 
 ## Pick up the thread tomorrow
 

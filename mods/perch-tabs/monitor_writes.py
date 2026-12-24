@@ -2,6 +2,7 @@
 import datetime
 import difflib
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -150,7 +151,35 @@ def codex_logs(home, opened):
             continue
         sid = meta.get('id') or meta.get('session_id')
         if isinstance(sid,str) and UUID.fullmatch(sid) and path.name.endswith(sid+'.jsonl'):
-            yield sid,path,path_for(meta.get('cwd'))
+            yield sid,path,path_for(meta.get('cwd')),meta.get('source')
+
+
+def codex_primary(logs):
+    # One CLI process can hold its own rollout and all spawned assistants.
+    # An incomplete tree, a second root or a cycle cannot identify a pane.
+    if len(logs)==1 and logs[0][3] is None:
+        return logs[0][0]  # legacy single rollout without a source field
+    roots=set()
+    children={}
+    for sid,_,_,source in logs:
+        if source=='cli':
+            roots.add(sid)
+            continue
+        for key in ('subagent','thread_spawn','parent_thread_id'):
+            source=source.get(key) if isinstance(source,dict) else None
+        if not isinstance(source,str) or not UUID.fullmatch(source):
+            return None
+        children.setdefault(source,set()).add(sid)
+    if len(roots)!=1:
+        return None
+    root=next(iter(roots))
+    reached=set()
+    while roots:
+        sid=roots.pop()
+        if sid in reached: return None
+        reached.add(sid)
+        roots.update(children.get(sid,()))
+    return root if len(reached)==len(logs) else None
 
 
 def output_text(raw):
@@ -291,7 +320,6 @@ def changes(root, file):
     if b'\0' in old.stdout or b'\0' in new:
         return []
     diff=difflib.unified_diff(old.stdout.decode('utf8','replace').splitlines(),new.decode('utf8','replace').splitlines(),n=2,lineterm='')
-    import itertools
     return [s[:180] for s in itertools.islice(diff,2,27)]
 
 
@@ -305,34 +333,34 @@ def collect(sessions, opened, now, detail, warnings, home=None, usage_detail=Fal
         if usage_detail: session.pop('usage',None)
         try:
             pid=session['front']
-            want_usage=usage_detail
+            primary=None
             if provider=='claude':
-                logs=claude_log(home,pid)
+                logs=list(claude_log(home,pid))
+                if usage_detail and len(logs)==1:
+                    primary=logs[0][0]
             else:
                 paths=opened.get(pid,[])
-                # An incomplete new rollout can make an older open file look unique.
-                if want_usage:
+                records=list(itertools.islice(codex_logs(home,paths),13))
+                logs=[row[:3] for row in records]
+                if usage_detail and len(records)<=12:
                     base=home/'.codex/sessions'
                     candidates={p for p in map(Path,paths) if p.suffix=='.jsonl' and base in p.parents}
-                    want_usage=len(candidates)<=1
-                logs=codex_logs(home,paths)
-            count=0
+                    if len(records)==len(candidates):
+                        primary=codex_primary(records)
+            if len(logs)>12:
+                warnings.add('仅核对部分活跃会话')
             selected=None
-            for sid,path,base in logs:
-                if count>=12:
-                    warnings.add('仅核对部分活跃会话')
-                    break
-                count+=1
+            for sid,path,base in logs[:12]:
                 recent=path.stat().st_mtime>=now-HORIZON
-                state=UsageState(sid,provider) if want_usage and count==1 else None
+                state=UsageState(sid,provider) if sid==primary else None
                 if not recent and not state: continue
                 floor=max(now-HORIZON,session.get('since',0))
                 for file,stamp in writes(path,sid,provider,base,now,floor,warnings,state):
                     key=provider+':'+sid
                     if recent: byfile.setdefault(file,[]).append((key,dict(address=session['address'],provider=provider,time=stamp,base=base)))
                 if state: selected=state.result()
-            if usage_detail and count==1 and selected: session['usage']=selected
-            if not count:
+            if selected: session['usage']=selected
+            if not logs:
                 warnings.add('部分会话缺少可核对的日志')
         except (OSError,ValueError,RuntimeError,TypeError,AttributeError):
             warnings.add('部分会话日志暂不可读')
