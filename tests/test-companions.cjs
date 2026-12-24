@@ -100,9 +100,15 @@ for (const unsafe of [null,'../outside','dir/file']){
 }
 console.log('Sidebar: focused pane over stale agent, gallery target, swap, badges, reorder, shell, missing focus, unsafe slugs and stable renders OK');
 const source = file => fs.readFileSync(root+'/mods/perch/'+file+'.js','utf8').replace(/^import .*;$/gm,'').replace(/^export (default )?/gm,'');
+const workspaceIds = Array.from({length:12}, (_,i)=>'space-'+i);
+const batch=workspaceIds.map(id=>({id,name:'same project'}));
+const workspaceState=new Map();
 let machineResult;
 const {Workspaces,companionLimit} = vm.runInNewContext(source('workspaces')+'\n({Workspaces,companionLimit})',{
-  ...host, hc:async()=>machineResult,machines:()=>[{name:null,layout:'ready'}]
+  ...host, hc:async()=>machineResult,machines:()=>[{name:null,layout:'ready'}],
+  v_flex:element,spaces:()=>batch,
+  shared:key=>workspaceState.get(key),setShared:(key,value)=>workspaceState.set(key,value),
+  act:()=>assert.fail('Workspace rows must not animate a companion')
 });
 const sprite = vm.runInNewContext(source('desk')+'\nsprite',{...host});
 const list=new Workspaces();
@@ -123,8 +129,6 @@ async function checkMachineRefresh(){
   assert.equal(list.machines.length,0);
 }
 checkMachineRefresh().catch(error=>{console.error(error);process.exitCode=1});
-const workspaceIds = Array.from({length:12}, (_,i)=>'space-'+i);
-const batch=workspaceIds.map(id=>({id,name:'same project'}));
 const mapping = model.workspaceAssignments(batch,null);
 assert.equal(new Set(mapping.map(([,pet])=>pet)).size,12);
 const reordered=workspaceIds.slice().reverse().map(id=>({id,name:'renamed'}));
@@ -140,7 +144,26 @@ assert.equal(companionLimit(410,12,false),44);
 assert.ok(companionLimit(410,12,true)>=companionLimit(410,12,false));
 assert.equal(companionLimit(760,12,false),100);
 assert.equal(companionLimit(140,50,false),44);
-list.pets=new Map(batch.map(w=>[w.id,w.pet]));
+{
+ const view=new Workspaces(), workspaceIcon='mods/perch/workspace-sprout.svg';
+ Object.assign(view,{pressed:null,machines:[],reconnecting:{},shown:new Set(workspaceIds),scroll:{scroll_to_item(){}}});
+ view.ordered=()=>batch.map((w,i)=>({w,i,tree:i===1?'└─':null}));
+ const width=sidebar.size.px;
+ for(const px of [211,76]){
+   sidebar.size.px=px;
+   for(const status of ['idle','working','blocked','done']){
+     batch.forEach((w,i)=>{w.active=i===0;w.status=status});
+     pics.length=0;
+     view.render(()=>element());
+     assert.equal(pics.filter(p=>p===workspaceIcon).length,batch.length);
+     assert.equal(pics.some(p=>p.includes('/pets/')),false);
+     assert.equal(pics.includes('mods/workspace-chrome/branch.svg'),px===211);
+     assert.deepEqual(workspaceState.get('perch.workspaceRoles').map(([id])=>id),workspaceIds);
+   }
+ }
+ sidebar.size.px=width;
+ assert.match(fs.readFileSync(root+'/'+workspaceIcon,'utf8'),/currentColor/);
+}
 // A change of state is not shown at once: the running loop finishes first, and a redraw is asked for.
 {
  const held=fresh(), a={...agent,pet:model.bySlug.get(slug(agent))};
@@ -148,20 +171,14 @@ list.pets=new Map(batch.map(w=>[w.id,w.pet]));
  portrait(new Map(saved),{...a,status:'done'},21,{},held);
  assert.deepEqual(pics.filter(p=>p.startsWith('mods/perch/pets/')),Array(2).fill('mods/perch/pets/'+a.pet.slug+'/7.webp'),'The Work loop finishes before Jump');
  assert.ok(held.due>Date.now()&&held.due<Date.now()+2000);
- list.stage=fresh();pics.length=0;
- list.avatar({...batch[0],status:'working'},{},27);list.avatar({...batch[0],status:'blocked'},{},27);
- assert.deepEqual(pics,Array(2).fill('mods/perch/pets/'+batch[0].pet.slug+'/7.webp'));
- assert.ok(list.stage.due>Date.now());
 }
 for(const status of ['idle','working','blocked','done']){
- const w={...batch[0],status};
  const a={...agent,status,pet:model.bySlug.get(slug(agent))};
- // The lists show each state's resting move at first sight; the scene keeps its own poses.
+ // Sessions show each state's resting move at first sight; the scene keeps its own poses.
  const resting={idle:0,working:7,blocked:6,done:0}[status];
- for(const [avatar,draw,key] of [[w.pet,()=>{list.stage=fresh();return list.avatar(w,{},27)},resting],[w.pet,()=>{list.stage=fresh();return list.avatar(w,{},22)},resting],
-   [a.pet,()=>portrait(new Map(saved),a,21,{},fresh()),resting],[a.pet,()=>sprite(a),model.pose(a)]]){
+ for(const [draw,key] of [[()=>portrait(new Map(saved),a,21,{},fresh()),resting],[()=>sprite(a),model.pose(a)]]){
    pics.length=0;draw();
-   const asset='mods/perch/pets/'+avatar.slug+'/'+key+'.webp';
+   const asset='mods/perch/pets/'+a.pet.slug+'/'+key+'.webp';
    assert.ok(pics.includes(asset),asset);
    assert.ok(fs.readFileSync(root+'/'+asset).includes(Buffer.from('ANMF')));
  }
@@ -170,7 +187,7 @@ assert.ok(source('workspaces').includes('child("Workspaces")'));
 assert.ok(mod('perch-agents').includes('child("AI Sessions")'));
 assert.ok(mod('perch').includes('art(pet,0)'));
 for(const src of [mod('perch'),mod('perch-agents'),source('desk'),source('workspaces')])assert.doesNotMatch(src,/still\.webp|art\(pet,"still"\)/);
-console.log('Workspace assignments, rename, reordering, adaptive height, rail, desk and all four animated states OK');
+console.log('Static workspace sprouts in wide, worktree and rail rows, bindings, adaptive height and animated session states OK');
 
 for(const workspace of [false,true]){
   // Recreate the host state from JSON between draws, just like a window restart.

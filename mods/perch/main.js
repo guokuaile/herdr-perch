@@ -164,8 +164,7 @@ export default class Perch extends Launcher {
     if(props()?.companion){
       this.workspaces=new Workspaces();
       this.workspaces.init(_props,cx);
-      // Each companion's current move, shared with the workspace rows; the clock redraws when one is due.
-      this.stage=this.workspaces.stage={seen:new Map(),due:0};
+      this.stage={seen:new Map(),due:0};
       if(!checking())this.stageClock=cx.timer.every(50,cx=>{
         const due=this.stage.due;
         if(due&&Date.now()>=due&&window()?.visible){this.stage.due=0;cx.notify()}

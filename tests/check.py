@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for name in ('settings.json', 'keys.json', 'layouts/other.json'):
         if (home / name).read_bytes() != b'{}\n':
             raise AssertionError(name)
-    for name in ('desk.py', 'wallpaper.py', 'erase.py'):
+    for name in ('desk.py', 'wallpaper.py', 'erase.py', 'workspace-sprout.svg'):
         script = home / 'mods' / 'perch' / name
         if script.read_bytes() != (root / 'mods' / 'perch' / name).read_bytes():
             raise AssertionError(name)

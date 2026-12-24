@@ -1,10 +1,9 @@
 // Modified for Perch from Herdr 0.1.21 (Apache-2.0). See NOTICE.md.
 // Adapted from Herdr 0.1.21's Spaces clone. Keep Git, machine, keyboard and drag behavior.
-import { div, image, svg } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { checking, settings, spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
 import { bindRoles } from "./model.js";
-import { act } from "./act.js";
 
 const HEADER = 31, BOTTOM = 10;
 function companionLimit(height, count, compact) {
@@ -62,17 +61,14 @@ async function both(a, b) {
   return done.map((d) => d.value);
 }
 
-// What a stored color name looks like on an avatar (the same in every mod
-// that draws space avatars): one strong color per hue, light and dark alike.
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+function workspaceIcon(w, t) {
+  return svg("mods/perch/workspace-sprout.svg").size(18).flex_none().text_color(w.active ? t.foreground : t.dim);
+}
 
-// Keep the whole leading emoji in the avatar (same rule in spaces and picker).
+// Ignore a leading emoji when comparing the workspace label with the Git name.
 // Newer pictographs such as 🖥 may be drawn as emoji without VS16. A trailing
 // selector, modifier or joiner can signal that we matched only part of a glyph.
 const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
-function spaceAvatar(name) {
-  return EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
-}
 
 // A space speaks up only when something in it needs you.
 export function glyph(status) {
@@ -477,17 +473,6 @@ export default class Workspaces {
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
-  avatar(w, t, h) {
-    const pet = this.pets.get(w.id);
-    const shown = pet && act(this.stage, "space:" + w.id, pet.slug, undefined, w.status, undefined, Date.now());
-    if (pet) return image("mods/perch/pets/" + pet.slug + "/" + shown.clip + ".webp").id("clip-" + shown.key)
-      .w(Math.round(h * 12 / 13)).h(h).flex_none();
-    const color = shared("perch.space.colors")?.[w.id] ?? "ansi6";
-    const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
-    return h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center()
-      .text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(w.name));
-  }
-
   row({ w, i, g, tree }, t) {
     const on = w.active;
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
@@ -539,7 +524,7 @@ export default class Workspaces {
           .gap(7)
           .items_center()
           .when(Boolean(tree), el => el.pl(3).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
-          .child(this.avatar(w, t, tree ? 23 : 27))
+          .child(workspaceIcon(w, t))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
       );
@@ -561,7 +546,7 @@ export default class Workspaces {
         .border_color(t.workspaceStroke || t.border).shadow_xs())
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
-      .child(this.avatar(w, t, 22))
+      .child(workspaceIcon(w, t))
       .child(div().text_size(10.5).text_color(w.active ? t.foreground : t.muted).child(String(i + 1)))
       .child(div().text_color(tone(t, w.status)).child(glyph(w.status))));
   }
@@ -569,22 +554,10 @@ export default class Workspaces {
   render(companion) {
     const t = theme();
     const collapsed = narrow();
-    const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
+    // The focused shell still uses its workspace's companion below the list.
     const rows = sp.map(w => ({id:w.id}));
     bindRoles(rows,true,shared,checking()?null:setShared);
-    this.pets = new Map(rows.map(w => [w.id, w.pet]));
-    const ids = new Set(sp.map(p => p.id));
-    const savedColors = shared("perch.space.colors") ?? {};
-    const kept = Object.fromEntries(Object.entries(savedColors).filter(([id]) => ids.has(id)));
-    let changed = Object.keys(kept).length !== Object.keys(savedColors).length;
-    for (const p of sp) {
-      if (kept[p.id] || p.name === "~") continue;
-      const uses = c => Object.values(kept).filter(v => v === c).length;
-      kept[p.id] = palette.reduce((best, c) => uses(c) < uses(best) ? c : best);
-      changed = true;
-    }
-    if (changed && !checking()) setShared("perch.space.colors", kept);
     const list = this.grouped(t, collapsed);
     // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
     const active = sp.find(p => p.active)?.id;
