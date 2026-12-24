@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar, v_virtual_list } from "gpui-base";
-import { checking, focused, run, settings, shared, spaces, theme, window } from "herdr";
+import { checking, focused, layout, run, settings, shared, spaces, theme, window } from "herdr";
 import { scan, patch, RECENT } from "./git.js";
 import { parse, display } from "./diff.js";
 
@@ -8,6 +8,11 @@ import { parse, display } from "./diff.js";
 const modes = [["work", "Uncommitted", "Everything not committed yet, staged or not"],
   ["recent", "Last " + RECENT + " commits", "The last " + RECENT + " commits as one comparison"],
   ["branch", "Branch", "What this branch added since it left the main branch"]];
+function reviewShown(node) {
+  if (!node || node.hidden) return false;
+  if (node.id === "panel-body") return node.active === "review";
+  return node.children?.some(reviewShown);
+}
 function location() {
   const s = spaces().find(x => x.active);
   const cwd = focused()?.cwd || s?.folder, on = s?.machine ?? null;
@@ -117,7 +122,13 @@ export default class Review extends View {
     if (!checking() && here.id !== this.location) this.load(cx);
     // A fresh request only: this copy may be built after the click, and an old request must not steal the keyboard.
     const ask = shared(FOCUS);
-    if (ask !== this.asked) { this.asked = ask; if (Date.now() - ask < 2000) this.keys.focus(); }
+    if (ask !== this.asked) {
+      this.asked = ask;
+      // Herdr permits focus changes only outside render and layout.
+      if (Date.now() - ask < 2000) cx.timer.after(0, () => {
+        if (this.asked === ask && Date.now() - ask < 2000 && window()?.active && reviewShown(layout())) this.keys.focus();
+      });
+    }
     const t = theme(), repo = this.repo, files = repo?.files ?? [], file = this.file;
     const commits = this.scope === "recent" ? repo?.commits ?? [] : [];
     const width = this.width / settings().zoom;

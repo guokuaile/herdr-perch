@@ -334,7 +334,13 @@ export class SessionMonitor {
   render(cx) {
     const t=theme(), space=spaces().find(s=>s.active);
     const ask=shared(this.ns+".monitor.focus");
-    if (ask!==this.asked) { this.asked=ask; if (Date.now()-ask<2000) this.keys.focus(); }
+    if (ask!==this.asked) {
+      this.asked=ask;
+      // Herdr permits focus changes only outside render and layout.
+      if (Date.now()-ask<2000) cx.timer.after(0,()=>{
+        if (!this.closed && this.asked===ask && Date.now()-ask<2000 && window()?.active && this.shown()) this.keys.focus();
+      });
+    }
     this.sync(space,cx);
     const data=this.data, count=data && counts(data,this.ignored());
     const box=v_flex().id("monitor-root").size_full().min_h(0).overflow_hidden().bg(t.background)

@@ -31,11 +31,12 @@ const rows=[agent,other,shell];
 const focus={agent:'t1',pane:'p2'};
 const handlers=new Map(), pics=[];
 let saved, overlay, remaining, writes=0, deckWrites=0, spaceRoles=[];
-const fills=new WeakMap();
+const fills=new WeakMap(), labels=[];
 function element(){
   let id;
   const view=new Proxy({}, {get(_,key){return (...args)=>{
     if(key==='bg') fills.set(view,args[0]);
+    if(key==='child' && typeof args[0]==='string') labels.push(args[0]);
     if(key==='id') id=args[0];
     if(key==='on_click') handlers.set(id,args[0]);
     if(key==='when' && args[0]) args[1](view);
@@ -237,45 +238,66 @@ const bottom=tree.children.find(v=>v.id==='bottom');
 const footer=bottom.children.find(v=>v.id==='status');
 assert.equal(bottom.size.px,30);assert.equal(footer.content.mod,'perch-tabs');assert(footer.content.props.footer);
 const invoked=[],asked=[];
+const footerSpace={id:'s',active:true,machine:null,branch:'feature/compact'};
+const nodes=[tree.root??tree];let panel;
+while(nodes.length){const n=nodes.pop();if(n.id==='panel')panel=n;nodes.push(...(n.children??[]))}
+const stack=panel.children.find(v=>v.id==='panel-body');
+assert.deepEqual([stack.children.map(c=>c.id),stack.active],[['review','monitor'],'review']);
+assert.equal(stack.children[1].content.mod,footer.content.mod);assert.equal(stack.children[1].content.props.monitor,true);
+panel.hidden=true;
+panel.size.px=820; // Simulate an older wide Review saved by the host.
 let glass="glassOff";
 const monitorSource=fs.readFileSync(root+'/mods/perch-tabs/monitor.js','utf8').replace(/^import .*;$/gm,'').replace(/^export /gm,'');
 const Footer=vm.runInNewContext('const SessionMonitor=(()=>{'+monitorSource+'\nreturn SessionMonitor})();\n'+mod('perch-tabs')+'\nTabs',{...host,props:()=>footer.content.props,layoutOptions:()=>({desktop_glass:glass}),theme:()=>({chrome:"#161a2abd"}),
-  spaces:()=>[{id:'s',active:true,machine:null}],agents:()=>rows,settings:()=>({zoom:1}),
+  spaces:()=>[footerSpace],agents:()=>rows,settings:()=>({zoom:1}),
   localStorage:{getItem:()=>null,setItem(){}},shared:()=>null,setShared:k=>asked.push(k),
-  updates:()=>({app:{ready:true}}),run:(cmd,args)=>invoked.push([cmd,args?.name??args?.child??args?.id])});
+  updates:()=>({app:{ready:true}}),run:(cmd,args)=>invoked.push([cmd,args?.px??args?.name??args?.child??args?.id])});
 for(glass of ["glass10","glass20","glass30","glassOff"])for(const px of [948,256]){
   handlers.clear();pics.length=0;
+  labels.length=0;
   const ui=new Footer();ui.init(null,{timer:{every:()=>{}}});ui.width=px;
   assert.equal(fills.get(ui.render()),glass==="glassOff"?"#161a2abd":"#00000000");
   assert.deepEqual(pics.slice(0,2),['mods/workspace-chrome/settings.svg','mods/workspace-chrome/server.svg']);
+  assert(!labels.some(v=>/This computer|\d+ agents?|\d+ waiting/.test(v)));
+  assert.equal(labels.includes(footerSpace.branch),px>570);
   handlers.get('settings')();handlers.get('machine')();
   assert.deepEqual(invoked.splice(0),[['app.settings',undefined],['mod.open','machine-add']]);
   // Monitor shares the stack with Review. No Files or Changes buttons.
-  assert.deepEqual([...handlers.keys()].filter(k=>k.startsWith('panel-')),['panel-monitor','panel-review']);
+  assert.deepEqual([...handlers.keys()].filter(k=>k.startsWith('panel-')),['panel-review','panel-monitor']);
   handlers.get('panel-monitor')();
-  assert.deepEqual(invoked.splice(0).slice(-2),[['layout.select','monitor'],['layout.show','panel']]);
+  assert.deepEqual(invoked.splice(0),[['layout.resize',px===948?344:284],['layout.select','monitor'],['layout.show','panel']]);
   assert.deepEqual(asked.splice(0),['perch.monitor.focus']);
   handlers.get('panel-review')();
-  assert.deepEqual(invoked.splice(0).slice(-2),[['layout.select','review'],['layout.show','panel']]);
+  assert.deepEqual(invoked.splice(0),[['layout.resize',px===948?440:284],['layout.select','review'],['layout.show','panel']]);
   // Opened by hand, Review is asked to take the keyboard, so Esc closes it.
   const key=fs.readFileSync(root+'/mods/'+fs.readdirSync(root+'/mods').find(n=>n.endsWith('-review'))+'/main.js','utf8').match(/"([a-z]+\.review\.focus)"/)[1];
   assert.deepEqual(asked.splice(0),[key],'The footer and the panel use the same key');
   // Closed from the same button while it is open, the keyboard goes back to the terminal.
-  const shown=[];
-  {const nodes=[tree.root??tree];while(nodes.length){const n=nodes.pop();if(n.id==='panel'||n.id==='panel-body')shown.push([n,n.hidden,n.active]);nodes.push(...(n.children??[]))}}
-  for(const [n] of shown){if(n.id==='panel')n.hidden=false;else n.active='review'}
+  panel.hidden=false;stack.active='review';panel.size.px=px===948?440:284;
   handlers.clear();ui.render();handlers.get('panel-review')();
   assert.deepEqual(invoked.splice(0),[['layout.hide','panel'],['pane.focus',undefined]]);
   assert.deepEqual(asked.splice(0),[]);
-  for(const [n,hidden,active] of shown){if(n.id==='panel')n.hidden=hidden;else n.active=active}
+  panel.hidden=true;panel.size.px=820;
 }
+
 {
-  const nodes=[tree.root??tree];let body;
-  while(nodes.length){const n=nodes.pop();if(n.id==='panel-body')body=n;nodes.push(...(n.children??[]))}
-  assert.deepEqual([body.children.map(c=>c.id),body.active],[['review','monitor'],'review']);
-  assert.equal(body.children[1].content.mod,footer.content.mod);assert.equal(body.children[1].content.props.monitor,true);
+  const ui=new Footer();ui.init(null,{timer:{every:()=>{}}});ui.width=1220;
+  footerSpace.machine='remote-dev';labels.length=0;ui.render();
+  assert(labels.includes('remote-dev'));
+  footerSpace.machine=null;
+  panel.hidden=false;stack.active='review';panel.size.px=440;ui.render();
+  panel.size.px=650;ui.render(); // Drag Review wide for a split diff.
+  handlers.get('panel-monitor')();
+  assert.deepEqual(invoked.splice(0),[['layout.resize',344],['layout.select','monitor'],['layout.show','panel']]);
+  stack.active='monitor';panel.size.px=344;ui.render();
+  panel.size.px=378;ui.render();
+  handlers.get('panel-review')();
+  assert.deepEqual(invoked.splice(0),[['layout.resize',650],['layout.select','review'],['layout.show','panel']]);
+  stack.active='review';panel.size.px=650;ui.render();
+  handlers.get('panel-monitor')();
+  assert.deepEqual(invoked.splice(0),[['layout.resize',378],['layout.select','monitor'],['layout.show','panel']]);
 }
-console.log('Footer: full and narrow layouts, both icons and Review dispatch, Monitor next to Review OK');
+console.log('Footer: local and remote labels, Review then Monitor, compact defaults, independent resizing and focus OK');
 for(const src of [source('workspaces'),mod('perch-agents')]){
   assert.doesNotMatch(src,/setShared\("(?!perch\.)/);
 }

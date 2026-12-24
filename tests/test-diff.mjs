@@ -148,12 +148,13 @@ console.log("diff: separated words, Chinese, emoji, wrapped/split/unified, bound
     }});
     return view;
   };
-  globalThis.__ui={View:class{},div:element,svg:element,h_flex:element,v_flex:element,Scrollbar:{vertical:element},v_virtual_list:element,
+  const after=[],panel={id:"panel",children:[{id:"panel-body",active:"review"}]};
+  globalThis.__ui={layout:()=>({children:[panel]}),View:class{},div:element,svg:element,h_flex:element,v_flex:element,Scrollbar:{vertical:element},v_virtual_list:element,
     checking:()=>true,focused:()=>({cwd,pane:"p1"}),run:(...call)=>ran.push(call),shared:k=>store[k],settings:()=>({zoom:1,font_size:12}),spaces:()=>[{id:"s",active:true}],
     theme:()=>({}),window:()=>({active:true,visible:true}),scan:(...args)=>scanned(...args),patch,RECENT,parse,display};
   const page=readFileSync(resolve(process.argv[2],"mods/perch-review/main.js"),"utf8").replace(/^import .*;$/gm,"");
   const Review=(await import("data:text/javascript,"+encodeURIComponent("const {"+Object.keys(globalThis.__ui).join(",")+"}=globalThis.__ui;\n"+page))).default;
-  const cx={spawn(fn){pending=fn(cx)},notify(){},stop_propagation(){},focus_handle:()=>({focus(){focused++}})};
+  const cx={timer:{after(ms,fn){after.push(fn)}},spawn(fn){pending=fn(cx)},notify(){},stop_propagation(){},focus_handle:()=>({focus(){focused++}})};
   scanned=async()=>null;
   const ui=new Review();
   ui.init(null,cx);ui.render(cx);
@@ -219,9 +220,14 @@ console.log("diff: separated words, Chinese, emoji, wrapped/split/unified, bound
   const ask=page.match(/"([a-z]+\.review\.focus)"/)[1];
   assert.equal(focused,0);
   store[ask]=Date.now()-60000;ui.render(cx);assert.equal(focused,0,"A request from a minute ago is not honoured");
-  store[ask]=Date.now()-1;ui.render(cx);ui.render(cx);assert.equal(focused,1);
-  store[ask]=Date.now();ui.render(cx);assert.equal(focused,2);
+  const now=Date.now();
+  store[ask]=now-2;ui.render(cx);ui.render(cx);
+  assert.equal(focused,0,"The host forbids focusing during render");
+  assert.equal(after.length,1);after.shift()();assert.equal(focused,1);
+  store[ask]=now-1;ui.render(cx);after.shift()();assert.equal(focused,2);
   // A panel first built after the click, as a hidden block may be, still takes the keyboard.
-  const late=new Review();late.init(null,cx);late.render(cx);assert.equal(focused,3);
+  const late=new Review();late.init(null,cx);late.render(cx);after.shift()();assert.equal(focused,3);
+  store[ask]=now;late.render(cx);panel.children[0].active="monitor";after.shift()();
+  assert.equal(focused,3,"Switching views cancels a pending focus request");
   console.log("review panel: three comparisons, commit descriptions, Esc to close, no layout switch OK");
 }

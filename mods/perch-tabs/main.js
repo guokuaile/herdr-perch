@@ -2,7 +2,7 @@
 import { SessionMonitor } from "./monitor.js";
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, focused, run, openOverlay, closeOverlay, props, layoutOptions, theme, window, layout, settings, updates, agents, setShared } from "herdr";
+import { spaces, panes, focused, run, openOverlay, closeOverlay, props, layoutOptions, theme, window, layout, settings, updates, setShared } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -39,6 +39,7 @@ export default class Tabs extends View {
     });
     if (props()?.monitor) return;
     if (props()?.footer) {
+      this.panelWidths = {};
       try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
       if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
       return;
@@ -133,8 +134,15 @@ export default class Tabs extends View {
     const enabled = ["review", "monitor"];
     const width = (this.width ?? 960) / (settings().zoom || 1);
     const labels = width >= 720;
+    // The host shares a single width. Only remember a drag while the same view is visible.
+    const active = panel?.hidden ? null : body?.active, px = panel?.size?.px;
+    if (active && active === this.lastPanel && px && px !== this.lastWidth) this.panelWidths[active] = px;
+    this.lastPanel = active;
+    this.lastWidth = px;
     const select = id => {
-      if (id === "review" && panel?.size?.px < 500) run("layout.resize", { id: "panel", px: Math.max(width >= 800 ? 520 : 420, Math.round(width * .57)) });
+      const limit = Math.max(panel?.min ?? 284, Math.round(width * .48));
+      const target = this.panelWidths[id] ?? Math.min(id === "review" ? 440 : 344, limit);
+      if (panel && px !== target) run("layout.resize", { id: "panel", px: target });
       run("layout.select", { stack: "panel-body", child: id });
       run("layout.show", { id: "panel" });
     };
@@ -159,8 +167,6 @@ export default class Tabs extends View {
           else { select(id); setShared("perch." + id + ".focus", Date.now()); }
         }).child(svg(icon).size(14).when(id === "review", el => el.text_color(t.accent))).when(labels && (id === "review" || !this.monitor.data), el => el.child(label));
     };
-    const list = agents(), needs = list.filter(a => a.status === "blocked").length;
-    const machine = space?.machine || "This computer";
     const info = (icon, label) => h_flex().gap(5).items_center().min_w(0).tooltip(label)
       .child(svg("mods/workspace-chrome/" + icon + ".svg").size(13).flex_none())
       .child(div().min_w(0).truncate().child(label));
@@ -171,14 +177,10 @@ export default class Tabs extends View {
         .when(!!update, el => el.child(div().absolute().top(2).right(2).size(6).rounded_full().bg(t.accent))))
       .child(button("machine", "server", "Add machine", () => run("mod.open", { name: "machine-add" })))
       .child(h_flex().min_w(0).flex_1().overflow_hidden().gap(13).pl(6).items_center()
-        .when(width > 290, el => el.child(info(space?.machine ? "server" : "monitor", machine).max_w(164)))
-        .when(width > 570 && !!space?.branch, el => el.child(info("branch", space.branch).max_w(152)))
-        .when(width > 410, el => el.child(h_flex().gap(6).items_center().flex_none()
-          .child(div().size(6).rounded(3).bg(needs ? t.blocked : t.dim))
-          .child(list.length + (list.length === 1 ? " agent" : " agents"))
-          .when(needs > 0, v => v.child(div().text_color(t.blocked).child("· " + needs + " waiting"))))))
-      .child(this.monitor.badge(space, cx, width >= 408, t, panelButton))
-      .child(panelButton("review", "Review", "mods/workspace-chrome/git-compare.svg"));
+        .when(width > 290 && !!space?.machine, el => el.child(info("server", space.machine).max_w(164)))
+        .when(width > 570 && !!space?.branch, el => el.child(info("branch", space.branch).max_w(152))))
+      .child(panelButton("review", "Review", "mods/workspace-chrome/git-compare.svg"))
+      .child(this.monitor.badge(space, cx, width >= 408, t, panelButton));
   }
 
   render(cx) {

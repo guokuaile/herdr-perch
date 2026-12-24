@@ -33,7 +33,9 @@ function el(){
  }});
  return e;
 }
-const ctx={timer:{every(ms,fn){timer=fn;return{cancel(){timer=null}}}},spawn:(fn)=>{task=fn(ctx)},
+const after=[];
+let showing=true;
+const ctx={timer:{after(ms,fn){after.push(fn)},every(ms,fn){timer=fn;return{cancel(){timer=null}}}},spawn:(fn)=>{task=fn(ctx)},
   focus_handle:()=>({focus:()=>events.push('focus')}),notify(){},stop_propagation(){}};
 const host={svg:el,div:el,h_flex:el,v_flex:el,checking:()=>false,appHome:()=>'/demo',theme:()=>({}),
  settings:()=>({wsl}),window:()=>({platform,visible,active}),spaces:()=>[space],focused:()=>({pane:"p1"}),
@@ -49,13 +51,18 @@ const host={svg:el,div:el,h_flex:el,v_flex:el,checking:()=>false,appHome:()=>'/d
    return {code:fail?2:0,stdout:JSON.stringify(data)};
  }};
 const {SessionMonitor,counts,members}=vm.runInNewContext(source+'\n;({SessionMonitor,counts,members})',host);
-const panel=new SessionMonitor(ns,true,ctx,()=>true);
+const panel=new SessionMonitor(ns,true,ctx,()=>showing);
 const render=()=>{clicks.clear();labels.length=0;panel.render(ctx)};
 const click=async id=>{assert(clicks.has(id),id);clicks.get(id)({},ctx);await task;render()};
 (async()=>{
- persisted.set(ns+'.monitor.focus',Date.now());
+ const now=Date.now();
+ persisted.set(ns+'.monitor.focus',now-1);
  render();await task;render();
- assert.equal(events.shift(),"focus");
+ assert.deepEqual(events,[],"The host forbids focusing during render");
+ assert.equal(after.length,1);
+ showing=false;after.shift()();assert.deepEqual(events,[],"A closed panel must not take focus");
+ showing=true;persisted.set(ns+'.monitor.focus',now);render();
+ after.shift()();assert.equal(events.shift(),"focus");
  assert(labels.includes("ForkedBooter × 1"));assert(labels.includes("133"));
  await click('fold-t1-ForkedBooter');assert(!labels.includes("133"));
  assert.equal(counts(data,[]).failures,2);
