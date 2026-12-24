@@ -1,0 +1,283 @@
+"""Attribute recent successful writes to live local sessions without storing logs."""
+import datetime
+import difflib
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+UUID = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
+HORIZON = 900
+COINCIDENCE = 120
+
+
+def path_for(text, base=None):
+    if not isinstance(text, str) or not text or any(ord(ch)<32 for ch in text) or text.startswith(('//','\\\\')):
+        return None
+    p = Path(text)
+    if os.name=='nt' and (':' in text[2:] or (p.anchor and not p.is_absolute())):
+        return None
+    if not p.is_absolute():
+        if not base:
+            return None
+        p = base/p
+    try:
+        return p.resolve()
+    except (OSError,ValueError,RuntimeError):
+        return None
+
+
+def workspace(folder):
+    if folder:
+        for f in (folder, *folder.parents):
+            if (f/'.git').exists():
+                return f
+    return None
+
+
+def safe_file(p, base):
+    return (p and base in p.parents and p.resolve()==p and not p.is_symlink() and p.is_file()
+            and (os.name=='nt' or p.stat().st_uid==os.getuid()))
+
+
+def claude_log(home, pid):
+    base = home/'.claude'
+    info = base/'sessions'/('%d.json'%pid)
+    if not safe_file(info,base) or info.stat().st_size>65536:
+        return
+    with info.open('rb') as f:
+        data = json.loads(f.read(65536))
+    if not isinstance(data,dict) or data.get('pid')!=pid:
+        return
+    sid = data.get('sessionId')
+    if not isinstance(sid,str) or not UUID.fullmatch(sid):
+        return
+    projects = base/'projects'
+    found = []
+    with os.scandir(projects) as entries:
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                path = Path(entry.path)/(sid+'.jsonl')
+                if path.exists() and safe_file(path,projects):
+                    found.append(path)
+    if len(found)==1:
+        yield sid,found[0],path_for(data.get('cwd'))
+
+
+def codex_logs(home, opened):
+    base = home/'.codex/sessions'
+    for name in set(opened):
+        path = Path(name)
+        if path.suffix!='.jsonl' or base not in path.parents or not safe_file(path,base):
+            continue
+        with path.open('rb') as f:
+            first = f.readline(1024*1024)
+        if not first.endswith(b'\n'):
+            continue
+        row = json.loads(first)
+        meta = row.get('payload') if isinstance(row,dict) else None
+        if not isinstance(meta,dict) or row.get('type')!='session_meta':
+            continue
+        sid = meta.get('id') or meta.get('session_id')
+        if isinstance(sid,str) and UUID.fullmatch(sid) and path.name.endswith(sid+'.jsonl'):
+            yield sid,path,path_for(meta.get('cwd'))
+
+
+def output_text(raw):
+    if isinstance(raw,list):
+        return '\n'.join(p['text'] for p in raw if isinstance(p,dict) and isinstance(p.get('text'),str))
+    return raw if isinstance(raw,str) else ''
+
+
+def patch_call(p):
+    # Never interpret shell, JS, template expressions or user message text.
+    name, src = p.get('name'),p.get('input',p.get('arguments'))
+    if not isinstance(src,str):
+        return None
+    if name=='exec':
+        match = re.fullmatch(r'\s*(?:text\(\s*await tools\.apply_patch\(\x60([^\x60\\]+)\x60\)\))\s*;?\s*',src)
+        if not match or '$'+'{' in src:
+            return None
+        src = match[1]
+    elif name!='apply_patch':
+        return None
+    if not src.startswith('*** Begin Patch\n') or not src.strip().endswith('*** End Patch'):
+        return None
+    return name, re.findall(r'^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$',src,re.M)
+
+
+def success(kind,raw):
+    out = output_text(raw).strip()
+    if kind=='exec':
+        return bool(re.fullmatch(r'Script completed\s+Wall time [0-9.]+ seconds\s+Output:\s*\{\}',out))
+    if out.startswith('{'):
+        try:
+            res=json.loads(out)
+        except ValueError:
+            return False
+        if not isinstance(res,dict) or (res.get('metadata') or {}).get('exit_code',0)!=0:
+            return False
+        out=output_text(res.get('output'))
+    return out.startswith('Success. Updated the following files:')
+
+
+def writes(path, sid, provider, cwd, now, floor, warnings):
+    pending={}
+    with path.open('rb') as stream:
+        start = max(0,path.stat().st_size-3*1024*1024)
+        if start:
+            stream.seek(start)
+            stream.readline(3*1024*1024)
+        data=stream.read(3*1024*1024)
+    for line in data.splitlines():
+        if len(line)>1024*1024:
+            if start:
+                warnings.add('日志较大，仅核对部分写入')
+            continue
+        if not line:
+            continue
+        try:
+            event=json.loads(line)
+            if not isinstance(event,dict) or not isinstance(event.get('timestamp'),str):
+                continue
+            stamp=datetime.datetime.fromisoformat(event['timestamp'].replace('Z','+00:00')).timestamp()
+        except (ValueError,OverflowError,OSError,RecursionError):
+            continue
+        if start:
+            if stamp>floor:
+                warnings.add('日志较大，仅核对部分写入')
+            start=0
+        if not floor<=stamp<=now+1:
+            continue
+        changed=[]
+        if provider=='claude':
+            if event.get('sessionId')!=sid or event.get('isSidechain'):
+                continue
+            msg=event.get('message')
+            if not isinstance(msg,dict) or not isinstance(msg.get('content'),list):
+                continue
+            for b in msg['content']:
+                if not isinstance(b,dict):
+                    continue
+                if event.get('type')=='assistant' and b.get('type')=='tool_use' and b.get('name') in ('Write','Edit','MultiEdit','NotebookEdit'):
+                    args=b.get('input')
+                    key=b.get('id')
+                    if isinstance(args,dict) and isinstance(key,str) and key:
+                        pending[key]=(args.get('file_path') or args.get('notebook_path'),path_for(event.get('cwd')) or cwd)
+                if event.get('type')=='user' and b.get('type')=='tool_result' and isinstance(b.get('tool_use_id'),str):
+                    target=pending.pop(b['tool_use_id'],None)
+                    if target and (b.get('is_error') is False or ('is_error' not in b and isinstance(event.get('toolUseResult'),dict) and not event['toolUseResult'].get('error'))):
+                        changed.append(target)
+        else:
+            p=event.get('payload')
+            if not isinstance(p,dict):
+                continue
+            kind=p.get('type')
+            key=p.get('call_id')
+            if event.get('type')=='turn_context':
+                cwd=path_for(p.get('cwd')) or cwd
+            if event.get('type')=='event_msg' and kind=='patch_apply_end' and p.get('success') is True and isinstance(p.get('changes'),dict):
+                changed=[(f,cwd) for f in p['changes']]
+            elif event.get('type')=='response_item' and isinstance(key,str) and key:
+                if kind in ('custom_tool_call','function_call'):
+                    call=patch_call(p)
+                    if call:
+                        pending[key]=(call,cwd)
+                if kind in ('custom_tool_call_output','function_call_output'):
+                    call=pending.pop(key,None)
+                    if call and success(call[0][0],p.get('output')):
+                        changed=[(f,call[1]) for f in call[0][1]]
+        for text,base in changed:
+            file=path_for(text,base)
+            if file:
+                yield file,stamp
+    if start:
+        warnings.add('日志较大，仅核对部分写入')
+
+
+def changes(root, file):
+    # Read a bounded HEAD blob, never run checkout filters, diff drivers or lazy fetch.
+    rel=file.relative_to(root).as_posix()
+    if any(part.startswith('.') for part in file.relative_to(root).parts) or file.suffix.lower() in ('.pem','.key','.p12','.pfx','.env') or file.name in ('credentials.json','auth.json'):
+        return []
+    if not file.is_file() or file.stat().st_size>256*1024:
+        return []
+    cmd=['git','--no-optional-locks','--no-lazy-fetch','--no-replace-objects','-c','core.fsmonitor=false','cat-file']
+    name='HEAD:'+rel
+    opts=dict(cwd=root,timeout=2,capture_output=True,stdin=subprocess.DEVNULL)
+    size=subprocess.run(cmd+['-s',name],**opts)
+    if size.returncode or not size.stdout.strip().isdigit() or int(size.stdout)>256*1024:
+        return []
+    old=subprocess.run(cmd+['blob',name],**opts)
+    if old.returncode:
+        return []
+    with file.open('rb') as stream:
+        new=stream.read(256*1024+1)
+    if b'\0' in old.stdout or b'\0' in new:
+        return []
+    diff=difflib.unified_diff(old.stdout.decode('utf8','replace').splitlines(),new.decode('utf8','replace').splitlines(),n=2,lineterm='')
+    import itertools
+    return [s[:180] for s in itertools.islice(diff,2,27)]
+
+
+def collect(sessions, opened, now, detail, warnings, home=None):
+    byfile={}
+    home=home or Path.home().resolve()
+    for session in sessions:
+        provider=session['provider']
+        if provider not in ('codex','claude'):
+            continue
+        try:
+            pid=session['front']
+            logs=claude_log(home,pid) if provider=='claude' else codex_logs(home,opened.get(pid,[]))
+            count=0
+            for sid,path,base in logs:
+                if count>=12:
+                    warnings.add('仅核对部分活跃会话')
+                    break
+                count+=1
+                if path.stat().st_mtime<now-HORIZON:
+                    continue
+                floor=max(now-HORIZON,session.get('since',0))
+                for file,stamp in writes(path,sid,provider,base,now,floor,warnings):
+                    key=provider+':'+sid
+                    byfile.setdefault(file,[]).append((key,dict(address=session['address'],provider=provider,time=stamp,base=base)))
+            if not count:
+                warnings.add('部分会话缺少可核对的日志')
+        except (OSError,ValueError,RuntimeError,TypeError,AttributeError):
+            warnings.add('部分会话日志暂不可读')
+    results=[]
+    for file,items in byfile.items():
+        if len(items)<2:
+            continue
+        root=workspace(file.parent)
+        if not root:
+            continue
+        # Keep the newest overlap even when one writer later continues alone.
+        entries=sorted(items,key=lambda x:(-x[1]['time'],x[0]))
+        pair=next((b['time'] for (k,a),(j,b) in zip(entries,entries[1:])
+                   if k!=j and a['time']-b['time']<=COINCIDENCE),None)
+        if pair is None:
+            continue
+        newest={}
+        for key,event in entries:
+            if event['time']>pair+COINCIDENCE:
+                continue
+            if newest and next(iter(newest.values()))['time']-event['time']>COINCIDENCE:
+                break
+            newest.setdefault(key,event)
+        chosen=list(newest.items())
+        signature=hashlib.sha256(json.dumps([str(file),[(k,v['time']) for k,v in chosen]]).encode()).hexdigest()[:24]
+        records=[dict(address=v['address'],provider=v['provider'],time=v['time'],session=k.split(':')[1][:8]) for k,v in reversed(chosen)]
+        diff=[]
+        if detail and len(results)<5 and any(v.get('base') and workspace(v['base'])==root for k,v in chosen):
+            try:
+                diff=changes(root,file)
+            except (OSError,subprocess.TimeoutExpired,ValueError):
+                warnings.add('部分差异暂不可用')
+        results.append(dict(key=signature,file=file.relative_to(root).as_posix(),root=root.name,events=records,diff=diff))
+    if len(results)>24:
+        warnings.add('仅展示最近 24 个同文件提醒')
+    return sorted(results,key=lambda r:-r['events'][-1]['time'])[:24]

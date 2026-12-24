@@ -25,16 +25,10 @@ const app=new Launcher();
 for(const active of [true,false])for(dark of [true,false]){
  if(!active)space=null;
  app.tools();
- assert.deepEqual([...handlers.keys()].sort(),['perch-claude','perch-codex','perch-folder','toggle-sidebar','wall-terminal']);
- for(const [id,argv] of [
-   ['perch-claude',['claude','--settings',JSON.stringify({theme:dark?'dark-ansi':'light-ansi'})]],
-   ['perch-codex',['codex','--no-daemon','-c','tui.theme="'+(dark?'nord':'github')+'"']]
- ]){
-  handlers.get(id)();
-  const [name,args]=events.pop();
-  assert.equal(name,active?'tab.new':'space.new');
-  assert.deepEqual(JSON.parse(JSON.stringify(args)),{...(active?{space:"here"}:{machine:""}),argv});
- }
+ assert.deepEqual([...handlers.keys()].sort(),['perch-folder','toggle-sidebar','wall-terminal']);
+ assert(!handlers.has('perch-claude')&&!handlers.has('perch-codex'));
+ assert.deepEqual(Array.from(api.claudeArgs()),['claude','--settings',JSON.stringify({theme:dark?'dark-ansi':'light-ansi'})]);
+ assert.deepEqual(Array.from(api.codexArgs()),['codex','--no-daemon','-c','tui.theme="'+(dark?'nord':'github')+'"']);
  handlers.get("perch-folder")();
  if(active)assert.equal(events.pop()[1].name,"perch-finder");
  assert.equal(events.length,0);
@@ -47,7 +41,7 @@ for(const active of [true,false])for(dark of [true,false]){
  }
  handlers.get("toggle-sidebar")();assert.equal(events.pop()[1].id,"sidebar");
 }
-console.log("Launcher: Claude, Codex --no-daemon in light and dark, Finder, upward appearance menu, no project button and sidebar toggle OK.");
+console.log("Compact footer without launchers: resume palettes in light and dark, Finder, upward appearance menu, no project button and sidebar toggle OK.");
 (async()=>{
  let action;const cx={notify(){},spawn(fn){action=fn(this)}};
  app.wallpaper(cx,"desk","terminal");await action;

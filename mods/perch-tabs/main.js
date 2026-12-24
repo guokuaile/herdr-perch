@@ -1,4 +1,5 @@
 // Modified for Perch from Herdr 0.1.21 (Apache-2.0). See NOTICE.md.
+import { SessionMonitor } from "./monitor.js";
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, run, openOverlay, closeOverlay, props, layoutOptions, theme, window, layout, settings, updates, agents, setShared } from "herdr";
@@ -31,7 +32,12 @@ function label(tab, lead) {
 const stripHeight = 34;
 
 export default class Tabs extends View {
-  init() {
+  init(_, cx) {
+    if (props()?.monitor || props()?.footer) this.monitor = new SessionMonitor("perch", !!props().monitor, cx, () => {
+      const panel = find(layout(), "panel");
+      return panel && !panel.hidden && find(panel, "panel-body")?.active === "monitor";
+    });
+    if (props()?.monitor) return;
     if (props()?.footer) {
       try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
       if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
@@ -100,7 +106,7 @@ export default class Tabs extends View {
     this.stripId = null;
   }
 
-  close() { this.dismissStrip(); }
+  close() { this.monitor?.close(); this.dismissStrip(); }
 
   trackEdge(e, cx, strip, zoom) {
     const y = e.position.y / zoom;
@@ -120,16 +126,15 @@ export default class Tabs extends View {
     }
   }
 
-  footer(t, space, glass) {
+  footer(t, space, glass, cx) {
     const stop = (_e, cx) => cx.stop_propagation();
     const root = layout();
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    // Review is the only side panel.
-    const enabled = ["review"];
+    const enabled = ["review", "monitor"];
     const width = (this.width ?? 960) / (settings().zoom || 1);
     const labels = width >= 720;
     const select = id => {
-      if (panel?.size?.px < 500) run("layout.resize", { id: "panel", px: Math.max(width >= 800 ? 520 : 420, Math.round(width * .57)) });
+      if (id === "review" && panel?.size?.px < 500) run("layout.resize", { id: "panel", px: Math.max(width >= 800 ? 520 : 420, Math.round(width * .57)) });
       run("layout.select", { stack: "panel-body", child: id });
       run("layout.show", { id: "panel" });
     };
@@ -148,11 +153,11 @@ export default class Tabs extends View {
         .cursor_pointer().accessibility_label(label).tooltip(label).text_size(12.5).bg(on ? t.selected : "#00000000").text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click(() => {
-          // Closing hands the keyboard back to the terminal: Review may be holding it.
+          // Closing hands the keyboard back to the terminal: either panel may be holding it.
           if (on) { run("layout.hide", { id: "panel" }); const pane = focused()?.pane; if (pane) run("pane.focus", { pane }); }
-          // Opened by hand: Review takes the keyboard, so Esc closes it.
-          else { select(id); setShared("perch.review.focus", Date.now()); }
-        }).child(svg(icon).size(14).when(id === "review", el => el.text_color(t.accent))).when(labels, el => el.child(label));
+          // Opened by hand: the panel takes the keyboard, so Esc closes it.
+          else { select(id); setShared("perch." + id + ".focus", Date.now()); }
+        }).child(svg(icon).size(14).when(id === "review", el => el.text_color(t.accent))).when(labels && (id === "review" || !this.monitor.data), el => el.child(label));
     };
     const list = agents(), needs = list.filter(a => a.status === "blocked").length;
     const machine = space?.machine || "This computer";
@@ -172,14 +177,16 @@ export default class Tabs extends View {
           .child(div().size(6).rounded(3).bg(needs ? t.blocked : t.dim))
           .child(list.length + (list.length === 1 ? " agent" : " agents"))
           .when(needs > 0, v => v.child(div().text_color(t.blocked).child("· " + needs + " waiting"))))))
+      .child(this.monitor.badge(space, cx, width >= 408, t, panelButton))
       .child(panelButton("review", "Review", "mods/workspace-chrome/git-compare.svg"));
   }
 
-  render() {
+  render(cx) {
+    if (props()?.monitor) return this.monitor.render(cx);
     const t = theme();
     const space = spaces().find(p => p.active);
     const glass = /^glass(10|20|30)$/.test(layoutOptions().desktop_glass);
-    if (props()?.footer) return this.footer(t, space, glass);
+    if (props()?.footer) return this.footer(t, space, glass, cx);
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;

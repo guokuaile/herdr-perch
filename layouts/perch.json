@@ -370,6 +370,16 @@
                           "content": {
                             "mod": "perch-review"
                           }
+                        },
+                        {
+                          "id": "monitor",
+                          "type": "block",
+                          "content": {
+                            "mod": "perch-tabs",
+                            "props": {
+                              "monitor": true
+                            }
+                          }
                         }
                       ],
                       "active": "review"
@@ -428,7 +438,7 @@
             }
           },
           "size": {
-            "px": 260
+            "px": 102
           }
         }
       ],

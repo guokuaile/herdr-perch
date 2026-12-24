@@ -46,13 +46,6 @@ export function claudeArgs() {
   return ["claude", "--settings", JSON.stringify({theme:settings().dark?"dark-ansi":"light-ansi"})];
 }
 
-function start(argv) {
-  const active = spaces().find(s => s.active);
-  const args = { argv };
-  if (active) run("tab.new", { space: active.id, ...args });
-  else run("space.new", { machine: "", ...args });
-}
-
 async function selectImage(page, path) {
   if (!path) path = (await pickFiles({ prompt: page==="desk"?"用作会话管理背景":"用作终端背景", multiple: false }))?.[0];
   if (!path || shared("layout")!=="perch") return;
@@ -367,15 +360,7 @@ export class Launcher extends View {
     const finder=tool("perch-folder","files/folder",canOpen?(window()?.platform==="macos"?"在 Finder 中打开当前目录":"在文件管理器中打开当前目录"):"需要本机终端",
       ()=>{if(canOpen)run("mod.open",{name:"perch-finder"})})
       .when(!canOpen,el=>el.text_color(t.dim).opacity(.5));
-    const agent = (key, name, argv) => h_flex().id("perch-" + key).h(24).px(6).flex_none()
-      .items_center().justify_center().gap(5).rounded(5).cursor_pointer().text_color(t.muted)
-      .hover(s => s.bg(t.hover).text_color(t.foreground)).accessibility_label(name).tooltip(argv.join(" "))
-      .on_click(() => start(argv))
-      .child(key === "codex" ? image("icons/codex.svg").size(14) : svg("icons/claude.svg").size(14).text_color("#ef9169"))
-      .child(div().text_size(11.8).font_medium().child(name));
     return h_flex().size_full().items_center().justify_end().pr(6).gap(1).bg(glass?"#00000000":t.chrome).border_t(1).border_color(t.border)
-      .child(divider()).child(agent("claude", "Claude", claudeArgs()))
-      .child(agent("codex", "Codex", codexArgs()))
       .child(divider()).child(finder)
       .child(this.wallButton("terminal"))
       .child(tool("toggle-sidebar","workspace-chrome/sidebar","显示或隐藏侧栏",()=>run("layout.toggle",{id:"sidebar"})));

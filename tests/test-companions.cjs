@@ -238,19 +238,23 @@ const footer=bottom.children.find(v=>v.id==='status');
 assert.equal(bottom.size.px,30);assert.equal(footer.content.mod,'perch-tabs');assert(footer.content.props.footer);
 const invoked=[],asked=[];
 let glass="glassOff";
-const Footer=vm.runInNewContext(mod('perch-tabs')+'\nTabs',{...host,props:()=>footer.content.props,layoutOptions:()=>({desktop_glass:glass}),theme:()=>({chrome:"#161a2abd"}),
+const monitorSource=fs.readFileSync(root+'/mods/perch-tabs/monitor.js','utf8').replace(/^import .*;$/gm,'').replace(/^export /gm,'');
+const Footer=vm.runInNewContext('const SessionMonitor=(()=>{'+monitorSource+'\nreturn SessionMonitor})();\n'+mod('perch-tabs')+'\nTabs',{...host,props:()=>footer.content.props,layoutOptions:()=>({desktop_glass:glass}),theme:()=>({chrome:"#161a2abd"}),
   spaces:()=>[{id:'s',active:true,machine:null}],agents:()=>rows,settings:()=>({zoom:1}),
   localStorage:{getItem:()=>null,setItem(){}},shared:()=>null,setShared:k=>asked.push(k),
   updates:()=>({app:{ready:true}}),run:(cmd,args)=>invoked.push([cmd,args?.name??args?.child??args?.id])});
 for(glass of ["glass10","glass20","glass30","glassOff"])for(const px of [948,256]){
   handlers.clear();pics.length=0;
-  const ui=new Footer();ui.init();ui.width=px;
+  const ui=new Footer();ui.init(null,{timer:{every:()=>{}}});ui.width=px;
   assert.equal(fills.get(ui.render()),glass==="glassOff"?"#161a2abd":"#00000000");
   assert.deepEqual(pics.slice(0,2),['mods/workspace-chrome/settings.svg','mods/workspace-chrome/server.svg']);
   handlers.get('settings')();handlers.get('machine')();
   assert.deepEqual(invoked.splice(0),[['app.settings',undefined],['mod.open','machine-add']]);
-  // Review is the only side panel: no Files or Changes button, and nothing else in the panel.
-  assert.deepEqual([...handlers.keys()].filter(k=>k.startsWith('panel-')),['panel-review']);
+  // Monitor shares the stack with Review. No Files or Changes buttons.
+  assert.deepEqual([...handlers.keys()].filter(k=>k.startsWith('panel-')),['panel-monitor','panel-review']);
+  handlers.get('panel-monitor')();
+  assert.deepEqual(invoked.splice(0).slice(-2),[['layout.select','monitor'],['layout.show','panel']]);
+  assert.deepEqual(asked.splice(0),['perch.monitor.focus']);
   handlers.get('panel-review')();
   assert.deepEqual(invoked.splice(0).slice(-2),[['layout.select','review'],['layout.show','panel']]);
   // Opened by hand, Review is asked to take the keyboard, so Esc closes it.
@@ -268,9 +272,10 @@ for(glass of ["glass10","glass20","glass30","glassOff"])for(const px of [948,256
 {
   const nodes=[tree.root??tree];let body;
   while(nodes.length){const n=nodes.pop();if(n.id==='panel-body')body=n;nodes.push(...(n.children??[]))}
-  assert.deepEqual([body.children.map(c=>c.id),body.active],[['review'],'review']);
+  assert.deepEqual([body.children.map(c=>c.id),body.active],[['review','monitor'],'review']);
+  assert.equal(body.children[1].content.mod,footer.content.mod);assert.equal(body.children[1].content.props.monitor,true);
 }
-console.log('Footer: full and narrow layouts, both icons and Review dispatch, Review as the only side panel OK');
+console.log('Footer: full and narrow layouts, both icons and Review dispatch, Monitor next to Review OK');
 for(const src of [source('workspaces'),mod('perch-agents')]){
   assert.doesNotMatch(src,/setShared\("(?!perch\.)/);
 }

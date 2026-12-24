@@ -49,6 +49,10 @@ with tempfile.TemporaryDirectory() as tmp:
         script = home / 'mods' / 'perch' / name
         if script.read_bytes() != (root / 'mods' / 'perch' / name).read_bytes():
             raise AssertionError(name)
+    for name in ('monitor.js', 'monitor.py', 'monitor_reports.py', 'monitor_writes.py'):
+        relative = Path('mods') / 'perch-tabs' / name
+        if (home / relative).read_bytes() != (root / relative).read_bytes():
+            raise AssertionError(name)
     print('Install, five native module checks and conflict protection passed.', flush=True)
 
 tests = Path('tests')
@@ -57,3 +61,4 @@ for suite in [tests / 'verify.mjs', *sorted(tests.glob('test-*.cjs')), *sorted(t
     subprocess.run(['node', str(suite), str(root)], env=env, check=True)
 subprocess.run([sys.executable, '-B', '-Es', '-X', 'utf8', 'tests/test-history.py', str(root)], check=True)
 subprocess.run([sys.executable, '-B', '-Es', '-X', 'utf8', 'tests/test-erase.py', str(root)], check=True)
+subprocess.run([sys.executable, '-IBS', '-X', 'utf8', 'tests/test-monitor.py', str(root)], check=True)
