@@ -231,7 +231,13 @@ def snapshot(request):
     issues=set()
     jobs=monitor_reports.collect(groups, now,detail=='tests',issues)
     notes=set()
-    conflicts=monitor_writes.collect(live,opened,now,detail=='conflicts',notes,usage_detail=detail=='resources')
+    # CodeBuddy may run under Node without an agent report. Verify the registered
+    # process against the live foreground process before trusting its session ID.
+    starts={s['front']:now-table[s['front']]['age'] for s in live
+            if s['provider']=='codebuddy' or (not s['provider'] and
+                table[s['front']]['name'].lower() in ('node','node.exe','codebuddy','codebuddy.exe','cbc','cbc.exe'))}
+    conflicts=monitor_writes.collect(live,opened,now,detail=='conflicts',notes,
+                                     usage_detail=detail=='resources',buddy_starts=starts)
     if any(s not in live and s['provider'] in ('claude','codex') for s in sessions):
         notes.add('部分会话归属未确认')
     if not detail:

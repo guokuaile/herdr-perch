@@ -31,11 +31,12 @@ Open **Monitor** from the left end of the footer. The icon stays available at na
 
 Select a terminal to inspect its token totals and child processes. Use **定位** to return to the pane. Process RSS includes shared pages, so totals can exceed physical memory in use. Herdr Core is listed separately. The change and peak use up to 30 consecutive snapshots kept in memory. Switching workspaces, replacing terminals or a sampling gap over 20 seconds starts a new sequence. On Windows, CPU is an average since process start.
 
-Only this view requests per-session token counts. The reader reuses the edit check’s bounded log scan, taking at most the last 3 MiB of each transcript for events. It associates local processes with logs and omits the total when ownership is ambiguous. No transcript text is needed in the token result.
+The public layout reads CodeBuddy usage here without installing hooks. CodeBuddy history, conflict detection and account quotas are outside its scope. The reader takes at most the last 3 MiB of each transcript. Claude Code and Codex share this read with the edit check. It associates local processes with logs and omits the total when ownership is ambiguous. No transcript text is needed in the token result.
 
 | Reading | Interpretation |
 | --- | --- |
 | Claude Code | Count each main-session assistant message ID once. Input includes cache reads and cache creation. `片段` marks an incomplete subtotal. |
+| CodeBuddy CLI | Match the foreground PID and process start time against `~/.codebuddy/sessions/<pid>.json`. Read the only matching session log under `~/.codebuddy/projects`. Count each response ID once across assistant messages and tool calls. Input includes cache hits. A partial log shows `片段`. Missing ownership or cache data leaves the corresponding figure blank (`—`). |
 | Codex | Use the latest valid cumulative count from the main CLI thread. When several logs are open, all helpers must trace back to one root by parent thread ID. Never add their totals to the root. Cache hits are part of input. If a later count fails validation, `上次有效` retains the earlier value and its timestamp. |
 | `*` or `—` | Select a starred row to see its scope. A dash means no reliable measurement was available. |
 | Inbox account usage | Shared quota snapshots from local Codex records or the optional Claude status cache at `$TMPDIR/claude-agent-state/rate-limits.json`. The inbox marks snapshots older than ten minutes as historical and hides reset windows and snapshots older than 24 hours. |

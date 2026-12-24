@@ -55,11 +55,11 @@ Click the **monitor icon at bottom left**. When space allows, the footer shows m
 
 | Open | What to look for |
 | --- | --- |
-| **Resources** | Pick the largest terminal to see its processes and token counts. In the example, **92.8k cached** is already part of **114.9k input**. Add **11.1k output** for **126k total**. |
+| **Resources** | Select a terminal to see its processes and token counts for Claude Code, Codex or CodeBuddy CLI. In the example, **92.8k cached** is already part of **114.9k input**. Add **11.1k output** for **126k total**. |
 | **Tests** | The failed assertion expected 89 and got 99. Jump to the build or inspect the source line. Counts come from Maven Surefire, Failsafe and Gradle JUnit XML reports received so far. |
 | **Conflicts** | Two sessions edited `pricing.ts` 34 seconds apart. Inspect the diff against HEAD and jump to either writer. An alert alone cannot establish that one edit overwrote another. |
 
-`—` means there is no reliable reading. An asterisk marks a partial Claude log or the last valid Codex reading. Select the row for its scope and timestamp. For Codex with helpers, the count covers the main thread only. **Account usage** in the inbox shows separate, shared rate-limit snapshots. Neither is a bill.
+`—` means there is no reliable reading. An asterisk marks a partial Claude Code or CodeBuddy log, or the last valid Codex reading. Select the row for its scope and timestamp. For Codex with helpers, the count covers the main thread only. **Account usage** in the inbox shows separate, shared rate-limit snapshots. Neither is a bill.
 
 ## Pick up the thread tomorrow
 
@@ -71,7 +71,7 @@ The interface mixes English labels and Chinese details. These screenshots come f
 
 ## Local data
 
-Perch runs locally and sends no telemetry to the author. It uses Herdr state, reads waiting panes for questions, and inspects local CLI history, process information, build reports and Git changes. It saves display choices, companion assignments and local tasks. Connected hosts, CLIs, project commands and links you open may use the network.
+Perch runs locally and sends no telemetry to the author. For CodeBuddy CLI, [Resources](RECIPE.md#resources) reads the local session registry and a matching log only while this view is open. It uses Herdr state, reads waiting panes for questions, and inspects local CLI history, process information, build reports and Git changes. It saves display choices, companion assignments and local tasks. Connected hosts, CLIs, project commands and links you open may use the network.
 
 **Deleting a session is permanent.** Close the CLI first, especially on Windows where an idle Codex session may look closed. Confirming deletion twice can also remove Codex subagent records and generated images. A shared history write can race with the deletion. [Check the exact scope, sequence and recovery limits](RECIPE.md#session-deletion) before using it.
 

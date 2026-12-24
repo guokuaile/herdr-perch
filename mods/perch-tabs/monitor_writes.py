@@ -50,6 +50,38 @@ class UsageState:
             cached=read+created
             self.by_message[msg['id']]=(u['input_tokens']+cached,u['output_tokens'],cached)
             self.at=stamp
+        elif self.provider=='codebuddy':
+            if event.get('sessionId')!=self.sid or event.get('isSidechain') or event.get('isSynthetic'):
+                return
+            if event.get('type')!='function_call' and not (event.get('type')=='message' and event.get('role')=='assistant'):
+                return
+            data=event.get('providerData')
+            if not isinstance(data,dict) or data.get('isTeamMember'):
+                return
+            mid=data.get('messageId')
+            u=data.get('usage')
+            # Text and tool records may share one response. Only one needs usage.
+            if not isinstance(mid,str) or not mid:
+                if u is not None: self.partial=True
+                return
+            if u is None:
+                self.by_message.setdefault(mid,None)
+                return
+            if not isinstance(u,dict) or not all(token_count(u.get(k)) for k in ('inputTokens','outputTokens','totalTokens')):
+                self.partial=True
+                return
+            inp,out=u['inputTokens'],u['outputTokens']
+            if u['totalTokens']!=inp+out:
+                self.partial=True
+                return
+            details=u.get('inputTokensDetails')
+            cached=None
+            if isinstance(details,list) and len(details)==1 and isinstance(details[0],dict):
+                hit=details[0].get('cached_tokens')
+                if token_count(hit) and hit<=inp:
+                    cached=hit
+            self.by_message[mid]=(inp,out,cached)
+            self.at=stamp
         elif self.provider=='codex':
             p=event.get('payload')
             if event.get('type')!='event_msg' or not isinstance(p,dict) or p.get('type')!='token_count':
@@ -70,16 +102,21 @@ class UsageState:
             self.at=stamp
 
     def result(self):
-        if self.provider=='claude' and self.by_message:
-            inp=sum(row[0] for row in self.by_message.values())
-            out=sum(row[1] for row in self.by_message.values())
-            cached=sum(row[2] for row in self.by_message.values())
+        if self.by_message:
+            rows=[row for row in self.by_message.values() if row is not None]
+            if not rows:
+                return None
+            if len(rows)!=len(self.by_message):
+                self.partial=True
+            inp=sum(row[0] for row in rows)
+            out=sum(row[1] for row in rows)
+            cached=sum(row[2] for row in rows) if all(row[2] is not None for row in rows) else None
             self.latest=(inp+out,inp,out,cached)
         if self.latest is None or self.latest[0]>10**12:
             return None
         total,inp,out,cached=self.latest
         return dict(total=total,input=inp,output=out,cached=cached,
-                    partial=self.provider=='claude' and self.partial,stale=self.stale,at=self.at)
+                    partial=self.provider!='codex' and self.partial,stale=self.stale,at=self.at)
 
 
 def path_for(text, base=None):
@@ -111,8 +148,8 @@ def safe_file(p, base):
             and (os.name=='nt' or p.stat().st_uid==os.getuid()))
 
 
-def claude_log(home, pid):
-    base = home/'.claude'
+def registered_log(home, pid, provider, started=None):
+    base = home/('.'+provider)
     info = base/'sessions'/('%d.json'%pid)
     if not safe_file(info,base) or info.stat().st_size>65536:
         return
@@ -120,6 +157,15 @@ def claude_log(home, pid):
         data = json.loads(f.read(65536))
     if not isinstance(data,dict) or data.get('pid')!=pid:
         return
+    if provider=='codebuddy':
+        identity=data.get('processIdentity')
+        start=identity.get('procStart') if isinstance(identity,dict) else None
+        if started is None or not isinstance(start,str):
+            return
+        actual=datetime.datetime.fromisoformat(start.replace('Z','+00:00'))
+        # OS elapsed time is sampled in whole seconds. Reject a recycled PID.
+        if actual.tzinfo is None or abs(actual.timestamp()-started)>3:
+            return
     sid = data.get('sessionId')
     if not isinstance(sid,str) or not UUID.fullmatch(sid):
         return
@@ -232,21 +278,29 @@ def writes(path, sid, provider, cwd, now, floor, warnings, usage_state=None):
     for line in data.splitlines():
         if len(line)>1024*1024:
             if usage_state: usage_state.partial=True
-            if start:
+            if start and provider!='codebuddy':
                 warnings.add('日志较大，仅核对部分写入')
             continue
         if not line:
             continue
         try:
             event=json.loads(line)
-            if not isinstance(event,dict) or not isinstance(event.get('timestamp'),str):
+            if not isinstance(event,dict):
                 continue
-            stamp=datetime.datetime.fromisoformat(event['timestamp'].replace('Z','+00:00')).timestamp()
+            raw=event.get('timestamp')
+            if provider=='codebuddy' and type(raw) is int:
+                stamp=raw/1000
+            elif isinstance(raw,str):
+                stamp=datetime.datetime.fromisoformat(raw.replace('Z','+00:00')).timestamp()
+            else:
+                continue
         except (ValueError,OverflowError,OSError,RecursionError):
             if usage_state: usage_state.partial=True
             continue
         if usage_state:
             usage_state.consume(event,stamp,now)
+        if provider=='codebuddy':
+            continue
         if start:
             if stamp>floor:
                 warnings.add('日志较大，仅核对部分写入')
@@ -295,7 +349,7 @@ def writes(path, sid, provider, cwd, now, floor, warnings, usage_state=None):
             file=path_for(text,base)
             if file:
                 yield file,stamp
-    if start:
+    if start and provider!='codebuddy':
         warnings.add('日志较大，仅核对部分写入')
 
 
@@ -323,19 +377,25 @@ def changes(root, file):
     return [s[:180] for s in itertools.islice(diff,2,27)]
 
 
-def collect(sessions, opened, now, detail, warnings, home=None, usage_detail=False):
+def collect(sessions, opened, now, detail, warnings, home=None, usage_detail=False, buddy_starts=None):
     byfile={}
     home=home or Path.home().resolve()
     for session in sessions:
         provider=session['provider']
-        if provider not in ('codex','claude'):
-            continue
+        pid=session['front']
         if usage_detail: session.pop('usage',None)
+        if provider not in ('codex','claude'):
+            if not usage_detail or provider not in (None,'','codebuddy') or not buddy_starts or pid not in buddy_starts:
+                continue
+            provider='codebuddy'
         try:
-            pid=session['front']
             primary=None
-            if provider=='claude':
-                logs=list(claude_log(home,pid))
+            if provider in ('claude','codebuddy'):
+                started=buddy_starts[pid] if provider=='codebuddy' else None
+                logs=list(registered_log(home,pid,provider,started))
+                if provider=='codebuddy':
+                    if not logs: continue
+                    session['provider']=provider
                 if usage_detail and len(logs)==1:
                     primary=logs[0][0]
             else:
@@ -362,7 +422,7 @@ def collect(sessions, opened, now, detail, warnings, home=None, usage_detail=Fal
             if selected: session['usage']=selected
             if not logs:
                 warnings.add('部分会话缺少可核对的日志')
-        except (OSError,ValueError,RuntimeError,TypeError,AttributeError):
+        except (OSError,ValueError,RuntimeError,TypeError,AttributeError,OverflowError):
             warnings.add('部分会话日志暂不可读')
     results=[]
     for file,items in byfile.items():

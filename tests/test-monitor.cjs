@@ -95,6 +95,17 @@ const click=async id=>{assert(clicks.has(id),id);clicks.get(id)({},ctx);await ta
  data.sessions[0].usage={total:0,input:0,output:0,cached:0,at:42,partial:false};
  await click('mon-refresh');assert(labels.includes('0'));assert(!labels.includes('暂无可核对的用量'));
  data.sessions[0].usage=usage;
+ const plain=terminals[2];
+ terminals[2]={...plain,foreground:{pid:321},report:{app:"CodeBuddy"}};
+ assert.equal(members(space)[2].provider,"codebuddy");
+ terminals[2].report.app="cbc";
+ assert.equal(members(space)[2].provider,"codebuddy");
+ const before=data.sessions[2];
+ data.sessions[2]={...before,provider:"codebuddy",usage:{total:6250,input:6000,output:250,cached:4100,at:43,partial:true}};
+ await click("mon-refresh");await click("mon-terminal-t3");
+ assert(labels.includes("CodeBuddy · t3") && labels.includes("6.3k*") && labels.includes("4.1k") && labels.includes("250"));
+ terminals[2]=plain;data.sessions[2]=before;
+ await click("mon-refresh");
  data.sessions[1].usage.stale=true;
  await click("mon-refresh");await click("mon-terminal-t2");
  assert(labels.includes("上次有效") && labels.includes("81.2k*"));

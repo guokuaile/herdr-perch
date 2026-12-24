@@ -45,6 +45,88 @@ class UsageTests(unittest.TestCase):
         list(writes.writes(self.path,sid,provider,None,self.now,self.now-900,set(),state))
         return state.result()
 
+    def buddy(self, mid, inp=50, out=4, cached=42, **changes):
+        u=dict(inputTokens=inp,outputTokens=out,totalTokens=inp+out)
+        if cached is not None:
+            u['inputTokensDetails']=[dict(cached_tokens=cached)]
+        data=dict(messageId=mid,usage=u)
+        return dict(dict(timestamp=int((self.now-4)*1000),type='message',role='assistant',
+                         sessionId=SID1,providerData=data),**changes)
+
+    def test_codebuddy_message_calls_and_cache_share_one_total(self):
+        a=self.buddy('reply')
+        tool=self.buddy('tools',10,2,3,type='function_call',role=None)
+        self.rows(a,tool,dict(tool,type='message',role='assistant'),
+                  self.buddy('other',sessionId=SID2),self.buddy('side',isSidechain=True),
+                  self.buddy('fake',isSynthetic=True),self.buddy('credit',type='credit-usage'),
+                  self.buddy('user',role='user'),self.buddy('future',timestamp=int((self.now+90)*1000)))
+        self.assertEqual(self.usage(SID1,'codebuddy'),
+                         dict(input=60,output=6,total=66,cached=45,at=a['timestamp']/1000,partial=False,stale=False))
+        self.assertIsNone(self.usage(SID1,'claude'))
+        self.assertIsNone(self.usage(SID1,'codex'))
+
+    def test_codebuddy_counter_quality_and_partial_read(self):
+        a=self.buddy('reply')
+        b=self.buddy('text',3,0,None)
+        self.rows(a,b)
+        self.assertIsNone(self.usage(SID1,'codebuddy')['cached'])
+        for value in (-1, 1.5, True, 10**12+1):
+            bad=self.buddy('bad')
+            bad['providerData']['usage']['inputTokens']=value
+            self.rows(a,bad)
+            got=self.usage(SID1,'codebuddy')
+            self.assertEqual((got['total'],got['partial']),(54,True))
+        zero=self.buddy('zero',0,0,0)
+        self.rows(zero)
+        self.assertEqual(self.usage(SID1,'codebuddy')['total'],0)
+        self.rows(self.buddy('bad-cache',cached=51))
+        self.assertIsNone(self.usage(SID1,'codebuddy')['cached'])
+        self.rows(a,b)
+        with patch.object(writes,'TAIL_BYTES',len(json.dumps(b))+4):
+            got=self.usage(SID1,'codebuddy')
+        self.assertEqual((got['total'],got['partial']),(3,True))
+        bad=self.buddy('bad-total')
+        bad['providerData']['usage']['totalTokens']=401
+        self.rows(bad)
+        self.assertIsNone(self.usage(SID1,'codebuddy'))
+
+    def test_codebuddy_two_panes_same_project_and_recycled_pid(self):
+        home=self.path.parent.resolve()
+        base=home/'.codebuddy'
+        table={i:dict(pid=i,parent=parent,name=name,rss=500,cpu=3,age=20) for i,parent,name in [
+            (20,1,'shell'),(21,20,'node'),(30,1,'shell'),(31,30,'node.exe')]}
+        sessions=[dict(address='t1',pid=20,front=21,provider='codebuddy'),
+                  dict(address='t2',pid=30,front=31,provider='')]
+        for pid, sid in [(21,SID1),(31,SID2)]:
+            reg=dict(pid=pid,sessionId=sid,processIdentity=dict(procStart=stamp(self.now-20)))
+            write(base/'sessions'/(str(pid)+'.json'),json.dumps(reg))
+            self.path=base/'projects'/'same'/(sid+'.jsonl')
+            self.rows(self.buddy('m',pid,1,4,sessionId=sid,content='private-example'))
+        def snapshot(view):
+            with patch.object(mon,'processes',return_value=table),patch.object(Path,'home',return_value=home), \
+                    patch.object(mon.time,'time',return_value=self.now):
+                return mon.snapshot(dict(sessions=sessions,view=view))
+        with patch.object(writes,'writes',wraps=writes.writes) as reader:
+            for view in ('','tests','conflicts'):
+                d=snapshot(view)
+                self.assertTrue(all('usage' not in r for r in d['sessions']))
+            reader.assert_not_called()
+        result=snapshot('resources')
+        for secret in (SID1,SID2,'private-example','same','.codebuddy'):
+            self.assertNotIn(secret,json.dumps(result))
+        self.assertEqual([(s['provider'],s['usage']['total']) for s in result['sessions']],
+                         [('codebuddy',22),('codebuddy',32)])
+        table[21]['age']=4
+        self.assertNotIn('usage',snapshot('resources')['sessions'][0])
+        table[21]['age']=20
+        sessions[0]['front']=31
+        self.assertNotIn('usage',snapshot('resources')['sessions'][0])
+        sessions[0]['front']=21
+        write(base/'projects'/'other'/(SID1+'.jsonl'),'{}')
+        self.assertNotIn('usage',snapshot('resources')['sessions'][0])
+        write(base/'sessions'/'31.json',json.dumps(dict(reg,pid=21)))
+        self.assertNotIn('usage',snapshot('resources')['sessions'][1])
+
     def test_claude_repeated_message_and_other_session(self):
         def event(sid, mid, inp, out, cache, offset):
             return dict(timestamp=stamp(self.now+offset),type='assistant',sessionId=sid,

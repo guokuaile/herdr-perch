@@ -15,13 +15,16 @@ const title = (s,t) => txt(s,t.foreground,13).font_semibold();
 const line = (s,c) => fill(txt(s,c)).tooltip(s);
 const detail = (s,t) => txt(s,t.muted,11.8).flex_none();
 const section = t => v_flex().p(13).gap(9).flex_none().min_w(0).border_b(1).border_color(t.border);
-const provider = s => /claude/i.test(s) ? "claude" : /codex/i.test(s) ? "codex" : "";
-const label = s => s.provider === "claude" ? "Claude Code" : s.provider === "codex" ? "Codex" : s.name || "Terminal";
+const provider = s => /claude/i.test(s) ? "claude" : /codex/i.test(s) ? "codex" :
+  /^(?:codebuddy(?:[ -]code)?|cbc)(?:\.exe)?$/i.test(s) ? "codebuddy" : "";
+const label = s => s.provider === "claude" ? "Claude Code" : s.provider === "codex" ? "Codex" :
+  s.provider === "codebuddy" ? "CodeBuddy" : s.name || "Terminal";
 
 const tokens = n => n == null ? "—" : n >= 1e9 ? +(n/1e9).toFixed(1)+"B" :
   n >= 1e6 ? +(n/1e6).toFixed(1)+"M" : n>=1000 ? +(n/1000).toFixed(1)+"k" : String(n);
 
 function mark(s,t) {
+  if (s.provider==="codebuddy") return txt("CB",t.accent,10).w(16).flex_none().font_semibold();
   if (s.provider==="codex") return image("icons/codex.svg").size(16).flex_none();
   if (s.provider==="claude") return div().size(16).flex_none().rounded(4).bg("#d97757")
     .flex().items_center().justify_center().child(svg("icons/claude.svg").size(13).text_color("#ffffff"));
