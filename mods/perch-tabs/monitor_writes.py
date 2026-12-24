@@ -1,4 +1,4 @@
-"""Attribute recent successful writes to live local sessions without storing logs."""
+"""Read recent edits and token counters for live local sessions without storing logs."""
 import datetime
 import difflib
 import hashlib
@@ -11,6 +11,74 @@ import subprocess
 UUID = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
 HORIZON = 900
 COINCIDENCE = 120
+TAIL_BYTES = 3 * 1024 * 1024
+
+
+def token_count(value):
+    return type(value) is int and 0<=value<=10**12
+
+
+class UsageState:
+    def __init__(self, sid, provider):
+        self.sid,self.provider=sid,provider
+        self.partial=False
+        self.stale=False
+        self.by_message={}
+        self.latest=None
+        self.at=None
+
+    def consume(self,event,stamp,now):
+        if not 0<stamp<=now+1:
+            return
+        if self.provider=='claude':
+            if event.get('sessionId')!=self.sid or event.get('isSidechain') or event.get('isSynthetic') or event.get('type')!='assistant':
+                return
+            msg=event.get('message')
+            if not isinstance(msg,dict) or msg.get('model')=='<synthetic>' or not isinstance(msg.get('id'),str) or not msg['id']:
+                return
+            u=msg.get('usage')
+            if not isinstance(u,dict) or not all(token_count(u.get(k)) for k in ('input_tokens','output_tokens')):
+                self.partial=True
+                return
+            read=u.get('cache_read_input_tokens',0)
+            created=u.get('cache_creation_input_tokens',0)
+            if not token_count(read) or not token_count(created):
+                self.partial=True
+                return
+            # Claude separates cache hits and writes. Codex includes hits in input.
+            cached=read+created
+            self.by_message[msg['id']]=(u['input_tokens']+cached,u['output_tokens'],cached)
+            self.at=stamp
+        elif self.provider=='codex':
+            p=event.get('payload')
+            if event.get('type')!='event_msg' or not isinstance(p,dict) or p.get('type')!='token_count':
+                return
+            # Until validation succeeds, retain the previous snapshot and its timestamp.
+            self.stale=True
+            info=p.get('info')
+            u=info.get('total_token_usage') if isinstance(info,dict) else None
+            if not isinstance(u,dict) or not all(token_count(u.get(k)) for k in ('total_tokens','input_tokens','output_tokens')):
+                return
+            cached=u.get('cached_input_tokens')
+            if cached is not None and (not token_count(cached) or cached>u['input_tokens']):
+                return
+            if u['total_tokens']<u['input_tokens']+u['output_tokens']:
+                return
+            self.stale=False
+            self.latest=(u['total_tokens'],u['input_tokens'],u['output_tokens'],cached)
+            self.at=stamp
+
+    def result(self):
+        if self.provider=='claude' and self.by_message:
+            inp=sum(row[0] for row in self.by_message.values())
+            out=sum(row[1] for row in self.by_message.values())
+            cached=sum(row[2] for row in self.by_message.values())
+            self.latest=(inp+out,inp,out,cached)
+        if self.latest is None or self.latest[0]>10**12:
+            return None
+        total,inp,out,cached=self.latest
+        return dict(total=total,input=inp,output=out,cached=cached,
+                    partial=self.provider=='claude' and self.partial,stale=self.stale,at=self.at)
 
 
 def path_for(text, base=None):
@@ -123,16 +191,18 @@ def success(kind,raw):
     return out.startswith('Success. Updated the following files:')
 
 
-def writes(path, sid, provider, cwd, now, floor, warnings):
+def writes(path, sid, provider, cwd, now, floor, warnings, usage_state=None):
     pending={}
     with path.open('rb') as stream:
-        start = max(0,path.stat().st_size-3*1024*1024)
+        start = max(0,path.stat().st_size-TAIL_BYTES)
         if start:
             stream.seek(start)
-            stream.readline(3*1024*1024)
-        data=stream.read(3*1024*1024)
+            stream.readline(TAIL_BYTES)
+        data=stream.read(TAIL_BYTES)
+    if usage_state: usage_state.partial=start>0
     for line in data.splitlines():
         if len(line)>1024*1024:
+            if usage_state: usage_state.partial=True
             if start:
                 warnings.add('日志较大，仅核对部分写入')
             continue
@@ -144,7 +214,10 @@ def writes(path, sid, provider, cwd, now, floor, warnings):
                 continue
             stamp=datetime.datetime.fromisoformat(event['timestamp'].replace('Z','+00:00')).timestamp()
         except (ValueError,OverflowError,OSError,RecursionError):
+            if usage_state: usage_state.partial=True
             continue
+        if usage_state:
+            usage_state.consume(event,stamp,now)
         if start:
             if stamp>floor:
                 warnings.add('日志较大，仅核对部分写入')
@@ -222,28 +295,43 @@ def changes(root, file):
     return [s[:180] for s in itertools.islice(diff,2,27)]
 
 
-def collect(sessions, opened, now, detail, warnings, home=None):
+def collect(sessions, opened, now, detail, warnings, home=None, usage_detail=False):
     byfile={}
     home=home or Path.home().resolve()
     for session in sessions:
         provider=session['provider']
         if provider not in ('codex','claude'):
             continue
+        if usage_detail: session.pop('usage',None)
         try:
             pid=session['front']
-            logs=claude_log(home,pid) if provider=='claude' else codex_logs(home,opened.get(pid,[]))
+            want_usage=usage_detail
+            if provider=='claude':
+                logs=claude_log(home,pid)
+            else:
+                paths=opened.get(pid,[])
+                # An incomplete new rollout can make an older open file look unique.
+                if want_usage:
+                    base=home/'.codex/sessions'
+                    candidates={p for p in map(Path,paths) if p.suffix=='.jsonl' and base in p.parents}
+                    want_usage=len(candidates)<=1
+                logs=codex_logs(home,paths)
             count=0
+            selected=None
             for sid,path,base in logs:
                 if count>=12:
                     warnings.add('仅核对部分活跃会话')
                     break
                 count+=1
-                if path.stat().st_mtime<now-HORIZON:
-                    continue
+                recent=path.stat().st_mtime>=now-HORIZON
+                state=UsageState(sid,provider) if want_usage and count==1 else None
+                if not recent and not state: continue
                 floor=max(now-HORIZON,session.get('since',0))
-                for file,stamp in writes(path,sid,provider,base,now,floor,warnings):
+                for file,stamp in writes(path,sid,provider,base,now,floor,warnings,state):
                     key=provider+':'+sid
-                    byfile.setdefault(file,[]).append((key,dict(address=session['address'],provider=provider,time=stamp,base=base)))
+                    if recent: byfile.setdefault(file,[]).append((key,dict(address=session['address'],provider=provider,time=stamp,base=base)))
+                if state: selected=state.result()
+            if usage_detail and count==1 and selected: session['usage']=selected
             if not count:
                 warnings.add('部分会话缺少可核对的日志')
         except (OSError,ValueError,RuntimeError,TypeError,AttributeError):

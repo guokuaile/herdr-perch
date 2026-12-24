@@ -16,8 +16,8 @@ const data={jobs:[{id:"build1",address:"t1",name:"mod",running:true,start:1,pass
   {id:"past",name:"previous",running:false,failed:12,passed:0,updated:12,skipped:0,errors:[]}],
   conflicts:[{file:"src/One.java",root:"demo",key:"first",events:[{provider:"claude",address:"t1",time:105,session:"sid1"},
              {provider:"codex",address:"t2",time:123,session:"sid2"}],diff:["-old","+new"]}],
-  sessions:[{address:"t1",pid:120,provider:"claude",rss:3000,processes:[{name:"ForkedBooter",pid:133,cpu:2,rss:2100}]},
-            {address:"t2",pid:220,provider:"codex",rss:2800,processes:[]},{address:"t3",pid:320,rss:2,processes:[]}],
+  sessions:[{address:"t1",pid:120,provider:"claude",usage:{total:25384,input:21384,output:4000,cached:20568,partial:true,at:123456},rss:3000,processes:[{name:"ForkedBooter",pid:133,cpu:2,rss:2100}]},
+            {address:"t2",pid:220,provider:"codex",usage:{total:81200,input:71000,output:10200,cached:59500,partial:false,at:132432},rss:2800,processes:[]},{address:"t3",pid:320,rss:2,processes:[]}],
   core:12345,notes:[],warnings:[],reports:[]};
 const persisted=new Map(),labels=[],clicks=new Map(),events=[],calls=[];
 let keydown,task,timer,network=null,fail=false,platform='linux',wsl=false;
@@ -47,13 +47,7 @@ const after=[];
 let showing=true;
 const ctx={timer:{after(ms,fn){after.push(fn)},every(ms,fn){timer=fn;return{cancel(){timer=null}}}},spawn:(fn)=>{task=fn(ctx)},
   focus_handle:()=>({focus:()=>events.push('focus')}),notify(){},stop_propagation(){}};
-const painted=[];
-function path(width){
-  const points=[];
-  return {move_to(...p){points.push(p);return this},line_to(...p){points.push(p);return this},
-    close(){return this},build(){return {width,points}}};
-}
-const host={PathBuilder:{stroke:path,fill:()=>path(0)},Background:{solid:()=>({opacity(){return '#000000'}})},
+const host={image:el,
  svg:el,div:el,h_flex:el,v_flex:el,checking:()=>false,appHome:()=>'/demo',theme:()=>({}),
  settings:()=>({wsl}),window:()=>({platform,visible,active}),spaces:()=>[space],focused:()=>({pane:"p1"}),
  shared:k=>persisted.get(k),setShared:(k,v)=>persisted.set(k,v),run:(key,args)=>events.push([key,{...args}]),
@@ -67,11 +61,6 @@ const host={PathBuilder:{stroke:path,fill:()=>path(0)},Background:{solid:()=>({o
    if(network)await network;
    return {code:fail?2:0,stdout:JSON.stringify(data)};
  }};
-host.window.paint_path=(p,color)=>{
-  assert(p.points.length>1);
-  for(const pair of p.points)for(const n of pair)assert(Number.isFinite(parseFloat(n)),'invalid path coordinate');
-  painted.push(p);return el();
-};
 const {SessionMonitor,counts,members}=vm.runInNewContext(source+'\n;({SessionMonitor,counts,members})',host);
 const panel=new SessionMonitor(ns,true,ctx,()=>showing);
 const render=()=>{clicks.clear();labels.length=0;panel.render(ctx)};
@@ -91,10 +80,29 @@ const click=async id=>{assert(clicks.has(id),id);clicks.get(id)({},ctx);await ta
  await click('fold-t1-ForkedBooter');assert(!labels.includes("133"));
  assert.equal(counts(data,[]).failures,2);
  assert.equal(panel.history.length,1,'repainting cannot create new samples');
- assert(!painted.length,'one sample is not a trend');
+ assert(!labels.some(s=>s.startsWith("峰值")),'one sample is not a trend');
+ assert(labels.includes("25.4k*") && labels.includes("81.2k"),'terminal totals include partial markers');
+ assert(labels.includes("21.4k") && labels.includes("20.6k") && labels.includes("4k"));
+ assert(labels.includes("片段") && labels.includes("其中缓存"));
+ await click("mon-terminal-t2");
+ assert(labels.includes("其中缓存") && labels.includes("59.5k"));assert(!labels.includes("片段"));
+ await click("mon-terminal-t3");assert(!labels.includes("其中缓存")&&!labels.includes("会话累计"));
+ await click("mon-terminal-t1");
+ const usage=data.sessions[0].usage;
+ assert.equal(calls.filter(x=>x==="python3").length,1,"changing selected terminal reuses the existing snapshot");
+ data.sessions[0].usage=null;await click('mon-refresh');
+ assert(labels.includes('暂无可核对的用量'));assert(!labels.includes("25.4k*"));
+ data.sessions[0].usage={total:0,input:0,output:0,cached:0,at:42,partial:false};
+ await click('mon-refresh');assert(labels.includes('0'));assert(!labels.includes('暂无可核对的用量'));
+ data.sessions[0].usage=usage;
+ data.sessions[1].usage.stale=true;
+ await click("mon-refresh");await click("mon-terminal-t2");
+ assert(labels.includes("上次有效") && labels.includes("81.2k*"));
+ data.sessions[1].usage.stale=false;
+ await click("mon-terminal-t1");
  stamp+=6000;await click('mon-refresh');
  assert.equal(panel.history.length,2);
- assert(painted.some(p=>p.width===2),'trend stroke');
+ assert(labels.some(s=>s.startsWith('峰值')) && labels.some(s=>s.includes('较上次')),'recent RSS range');
  terminals[0].foreground.pid=122;
  stamp+=6000;render();await task;render();
  assert.equal(panel.history.length,3,'a command within the same terminal keeps the trend');
@@ -108,32 +116,32 @@ const click=async id=>{assert(clicks.has(id),id);clicks.get(id)({},ctx);await ta
  stamp+=5000;render();await task;render();
  assert.equal(panel.history.length,3,'briefly switching panels does not erase the trend');
  const tail=data.sessions.pop();
- stamp+=6000;await click('mon-refresh');assert.equal(panel.history.length,0,'do not graph incomplete RSS');
+ stamp+=6000;await click('mon-refresh');assert.equal(panel.history.length,0,'exclude incomplete RSS');
  data.sessions.push(tail);
  stamp+=6000;await click('mon-refresh');
  const first=panel.history[0].at;
  for(let i=0;i<40;i++){stamp+=6000;await click('mon-refresh')}
  assert.equal(panel.history.length,30);assert(panel.history[0].at>first);
- stamp+=60000;await click('mon-refresh');assert.equal(panel.history.length,1,'no line across a long idle gap');
+ stamp+=60000;await click('mon-refresh');assert.equal(panel.history.length,1,'reset peak after a long idle gap');
  stamp+=6000;space={...space,id:'other'};render();await task;render();
  assert.equal(panel.history.length,1,'workspaces have independent samples');
- painted.length=0;
+
  await click('mon-see-tests');assert(labels.includes('failureA'));
  assert.equal(panel.history.length,1,'test reports do not add samples');
  assert(labels.includes('13'));assert(!labels.includes('25'),'exclude stale reports from live totals');
- assert.equal(painted.filter(p=>p.width===8).length,3,'pass, fail, skip arcs');
+ assert(labels.includes('10')&&labels.includes('2')&&labels.includes('1'),'pass, fail and skip counts');
+ assert(labels.indexOf('failureA')<labels.indexOf('测试分组'),'failure details precede groups');
  const jobs=data.jobs;
  data.jobs=[{...jobs[0],passed:200,failed:0,skipped:0,errors:[]}];
- painted.length=0;await click('mon-refresh');
- assert.equal(painted.filter(p=>p.width===8).length,1,'a full circle must not draw empty slices');
- const ring=painted.find(p=>p.width===8).points;
- assert(Math.hypot(...ring[0].map((x,i)=>x-ring.at(-1)[i]))<.01,'single slice is closed');
+ await click('mon-refresh');
+ assert(labels.includes('200'));assert(labels.includes('100%'));
+ assert(!labels.includes('failureA'));assert(!labels.includes('NaN%'));
  data.jobs=[{...jobs[0],passed:500,failed:1,skipped:0}];
  await click('mon-refresh');assert(labels.includes('<1%'));assert(labels.includes('>99%'));
  data.jobs=[{...jobs[0],passed:0,failed:0,skipped:0,updated:0,errors:[]}];
- painted.length=0;await click('mon-refresh');assert(!painted.length);assert(labels.includes('等待构建写出测试报告。'));
- data.jobs=[];painted.length=0;await click('mon-refresh');
- assert(!painted.length);assert(labels.includes('暂无测试报告'));
+ await click('mon-refresh');assert(!labels.includes('NaN%'));assert(labels.includes('等待构建写出测试报告。'));
+ data.jobs=[];await click('mon-refresh');
+ assert(labels.includes('暂无测试报告'));
  data.jobs=jobs;await click('mon-refresh');
  await click('mon-source');assert(labels.some(s=>s.includes('check access')));
  await click('mon-next');assert(labels.includes('failureB'));assert(!labels.includes('failureA'));
@@ -168,5 +176,5 @@ const click=async id=>{assert(clicks.has(id),id);clicks.get(id)({},ctx);await ta
  assert.equal(members({...space,machine:""}).length,3,"empty local machine ID must work");
  assert.equal(footer.history.length,0);
  footer.close();
- console.log('Monitor: RSS samples, report arcs, write timeline, GPUI ownership, scope, totals, failures, source, diff, ignore/restore, both jumps, keyboard, remote isolation, launcher and errors OK');
+ console.log('Monitor: RSS and per-session token stats, failed tests first, file comparisons, GPUI ownership, scope, totals, failures, source, diff, ignore/restore, both jumps, keyboard, remote isolation, launcher and errors OK');
 })().catch(e=>{console.error(e);process.exitCode=1});

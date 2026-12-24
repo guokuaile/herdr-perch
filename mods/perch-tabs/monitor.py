@@ -231,7 +231,7 @@ def snapshot(request):
     issues=set()
     jobs=monitor_reports.collect(groups, now,detail=='tests',issues)
     notes=set()
-    conflicts=monitor_writes.collect(live,opened,now,detail=='conflicts',notes)
+    conflicts=monitor_writes.collect(live,opened,now,detail=='conflicts',notes,usage_detail=detail=='resources')
     if any(s not in live and s['provider'] in ('claude','codex') for s in sessions):
         notes.add('部分会话归属未确认')
     if not detail:

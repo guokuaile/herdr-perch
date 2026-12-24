@@ -1,31 +1,64 @@
-# 栖木 · Perch
+# Perch layout recipe
 
-A compact Herdr terminal for Windows, macOS and Linux with a session inbox and a living desktop. Each session gets a pixel companion. The same companion follows it through the sidebar, inbox and five landscapes, so a waiting agent is easy to find across many panes.
+[Quick start](README.md#install) · [中文操作指南](README.zh-CN.md) · [Artwork and licenses](NOTICE.md)
 
-![栖木 · Perch](preview.png)
+Perch puts a live session list next to Herdr’s terminal tree. Try it with two sessions in one workspace. When a CLI asks for input, find the question in **Needs input**. Select the row to answer in the original terminal. Open **Activity** to see the same companion waiting in a landscape.
 
-## What you see
+![A running terminal and the Resources view](preview.png)
 
-- A 34 px title strip holds the platform window controls, Terminal, Inbox and Activity, then the active tab and a plus button. The selected tab joins the terminal surface. There is an optional auto-hide mode.
-- A 211 px sidebar splits into Workspaces above and AI Sessions below. Use the same static 18 px sprout for folders, worktrees and the collapsed rail. Tint it with the foreground color on the active row and the dim color on others. Keep rounded rows, a larger animated companion near the divider and small companions on session rows. Keep the active row visible when the order changes.
-- The center is a native terminal tree. Use 12 pt regular text, 600 weight for bold, the host's terminal typeface, 10 px horizontal padding, zero vertical padding and fine theme-colored dividers. Give split panes compact 24 px headers. Share one optional right panel between Monitor and Review. Review compares uncommitted work, the last ten commits folded into one, or the branch since it left the main branch, side by side from 500 px when both sides changed and in one column otherwise. The last-ten comparison lists its commits beside their files from 620 px, each with its description, and any one of them can be read alone. Opened from the footer it takes the keyboard, and Esc closes it. The inbox remembers whether it last showed live or recent sessions, and which recent one.
-- Keep settings, Add machine, Monitor, the remote host when connected and the Git branch on the left of the 30 px footer. Group Review, the system file manager, appearance and the sidebar toggle on the right. Start Review at 440 px and Monitor at 344 px on desktop. Reduce their default widths on narrow windows and remember manual adjustments independently while the window stays open.
-- Monitor samples local terminal process trees, groups JVM memory by session, and reads bounded JUnit XML reports from Maven and Gradle builds. Plot up to 30 recent workspace RSS samples in memory, compare terminals with bars, summarize reported test cases in a ring and show overlapping writes on a timeline. Keep recently modified reports separate from live builds. Check recent successful Claude and Codex tool writes for overlaps in the same working tree, with a read-only HEAD comparison and a per-incident ignore action. Never infer an edit from a prompt or a shell command.
-- Use `perch-night` on dark systems and `perch-day` on light ones. Base paper is `#24283b` or `#f2f2f0`. Pick a faint Lantern Walk wallpaper for the preview. The initial terminal uses a solid background. The inbox has its own wallpaper choice.
-- For desktop blur, paint the root once with the theme's glass color. Let both footer sections, the navigation strip, tabs and terminal inherit it. Only the active controls get a light tint. The terminal's transparent background reports a warm gray in light mode and a charcoal gray in dark mode for IME composition and OSC 11 queries, so clients such as Codex can distinguish the input area. Restore the normal terminal palette when blur is off.
-- Inbox is a full-window overlay with a searchable list, a center timeline or live-session shortcut, and an inspector for metrics, plans, local tasks and account usage. Each saved session on the history page has a delete button next to resume. Activity fills the same window with a scene or a searchable collection and a motion inspector.
+## Installation and updates
 
-## How it behaves
+Use Python 3.9 or newer. Open Herdr once so the installer can find the built-in icons and modules. Check `herdr-app --version` from the same shell you will use to install. The compatibility suite targets Herdr App 0.1.21.
 
-- Use Herdr state for all live rows. Working has a warm spinner and a working animation. Needs input uses an amber prompt, a speech bubble and a waiting pose. Done has a green mark and a jump. Idle has an outlined dot and an idle loop. Expand groups by default. Bring a parent forward when a child needs attention. Enter the correct pane on click or peek a helper without a pane.
-- Shuffle workspace and session decks separately. Remember active assignments across renders, avoid overlap when possible and swap roles explicitly from Collection. A terminal without an agent shows the workspace’s companion below the list. Collection changes that companion and keeps the terminal’s own draw for the session it starts. In the sidebar and the session list a companion acts out its session through `act.js`: Work while it runs, one Wave before Wait when it needs input, one Jump when it finishes, and a change of state lets the running loop finish first. Herdr restarts an image only when its id changes, so each move gets a new id and a 50 ms clock redraws when one is due; `perch-agents` carries an identical copy of `act.js` because mods cannot import each other. Choosing a role returns to where Collection was opened from, the terminal or the scenes. Prioritize the focused pane for the large sidebar companion. Show nearby helpers from the same family and fold excess ones into a count as the rail shrinks.
-- Move up to twelve actors per page, with the ground mapped to a 1672 × 941 coordinate space. Keep paths clear of waiting actors. Click the ground or use the arrow keys to steer. Enter jumps to the session. The gallery shows nine motions per companion. Double-click a card to assign it. Esc returns to the terminal.
-- Use the title strip to open the three-column inbox. Live data comes from Herdr. Do not infer a transcript from the working directory. Read recent local CLI logs on the history page. A second confirmation resumes a selected session in its original directory. The history page only reads those records until the user clicks "删除会话" twice, which deletes the local records of that one session. Refuse a session that is still open. Local task marks are separate from agent-side plans.
-- Hover for labels and reveal the auto-hidden strip at the top edge. Use the footer for panel toggles, wallpaper choices and optional desktop blur where supported. Use the command palette for project commands. Control + Fn + F and Control + Fn + C are optional, macOS-only Fill and Center bindings scoped to this layout.
+| Platform | Installer | Optional features |
+| --- | --- | --- |
+| macOS Apple Silicon | `python3 -B -X utf8 install.py` | Finder and the system text editor. Merge only unused entries from [keys.json](keys.json) for Fill and Center. These actions require Accessibility access. |
+| Windows x64 | `py -3 -B -X utf8 install.py` or `python -B -X utf8 install.py` | Use host PowerShell. Native Windows uses Explorer and Notepad. WSL mode also needs `python3` and `wslpath` inside the selected distribution. |
+| Linux | `python3 -B -X utf8 install.py` | Folders use `xdg-open`. For files, install GNOME Text Editor, Kate, gedit, Mousepad, Pluma, Xed, KWrite or VS Code. |
 
-## Built from
+**Where it installs.** The installer uses `HERDR_APP_HOME` when set, then `XDG_CONFIG_HOME/herdr-app`, then `.config/herdr-app` under your home directory. It checks five modules in a temporary profile and refuses to overwrite an existing target. Keep a regular copy in the app home. Symlinks to the checkout can let local changes affect a running layout.
 
-Use Herdr App 0.1.21 on Windows x64, macOS Apple Silicon or Linux. Open the app first. From the extracted checkout run `py -3 -B -X utf8 install.py` in Windows PowerShell (or `python -B -X utf8 install.py`), or `python3 -B -X utf8 install.py` on macOS and Linux. The script checks all five modules in an isolated home before installing them with the layout and two themes. Existing targets stop the install. Select Perch in the layout switcher. Only on macOS, optionally merge missing shortcuts from `keys.json`. See [setup](README.md#安装) for dependencies and updates.
+**If installation stops on a conflict**, switch to a different layout. Back up and move these eight targets out of the app home. Run the installer from the new checkout and select **栖木 · Perch**. Bring back any custom wallpaper settings individually. To uninstall, stop after moving the targets and remove only the shortcuts you added.
+
+- `layouts/perch.json`, `themes/perch-day.json`, `themes/perch-night.json`
+- `mods/perch`, `mods/perch-agents`, `mods/perch-finder`, `mods/perch-review`, `mods/perch-tabs`
+
+## Reading the monitor
+
+Open **Monitor** from the left end of the footer. The icon stays available at narrow widths. It shares a panel with **Review**. The default desktop widths are 344 and 440 px respectively. Drag the divider to change either width independently for the current window.
+
+### Resources
+
+Select a terminal to inspect its token totals and child processes. Use **定位** to return to the pane. Process RSS includes shared pages, so totals can exceed physical memory in use. Herdr Core is listed separately. The change and peak use up to 30 consecutive snapshots kept in memory. Switching workspaces, replacing terminals or a sampling gap over 20 seconds starts a new sequence. On Windows, CPU is an average since process start.
+
+Only this view requests per-session token counts. The reader reuses the edit check’s bounded log scan, taking at most the last 3 MiB of each transcript for events. It associates local processes with logs and omits the total when ownership is ambiguous. No transcript text is needed in the token result.
+
+| Reading | Interpretation |
+| --- | --- |
+| Claude Code | Count each main-session assistant message ID once. Input includes cache reads and cache creation. `片段` marks an incomplete subtotal. |
+| Codex | Use the latest valid cumulative count. Cache hits are part of input. If a later count fails validation, `上次有效` retains the earlier value and its timestamp. |
+| `*` or `—` | Select a starred row to see its scope. A dash means no reliable measurement was available. |
+| Inbox account usage | Shared quota snapshots from local Codex records or the optional Claude status cache at `$TMPDIR/claude-agent-state/rate-limits.json`. The inbox marks snapshots older than ten minutes as historical and hides reset windows and snapshots older than 24 hours. |
+
+### Tests and Conflicts
+
+**Tests** shows failed assertions first. Counts reflect JUnit XML files written by Surefire, Failsafe or Gradle so far. Only reports matching the active build window count towards it. Concurrent builds in one directory can get grouped together. Check the separate recent list for reports from the last 30 minutes.
+
+**Conflicts** checks successful Claude tool edits and Codex patches from the last 15 minutes. It flags writes by distinct sessions to one file in the same Git worktree within two minutes. Expand the file for a read-only comparison with HEAD or jump to either session. Ignoring the alert stores an identifier for that incident. Ordinary shell writes, missing logs and edits outside the scan range can escape detection. Perch never blocks a write.
+
+## Layout and controls
+
+**Terminal.** The 34 px top strip holds the three views, tabs and the new-tab button. Auto-hide is optional. Move the pointer to the top edge to reveal it. The sidebar starts at 211 px. A sprout marks each workspace. The companion below the list follows the focused session or falls back to the workspace. Splits have thin dividers, 24 px headers and 10 px of horizontal terminal padding.
+
+**Activity.** Click the ground or use the arrow keys to move. Press Enter to find the pane. Each scene shows up to twelve actors per page. Open Collection to preview nine moves per companion. Double-click a card to assign it and return to the previous view. Workspace and session assignments draw from separate shuffled decks. Held assignments survive redraws.
+
+**Inbox.** The live list follows Herdr state. History reads local Claude Code and Codex records. Search for a title, project or model. A second click confirms opening a new tab to resume in the recorded directory. Task checkmarks are local. File links open current text files after checking the path again. Missing history can indicate an absent index, missing Python or an unfamiliar CLI log format.
+
+**Review.** Use Git with `--no-lazy-fetch` support. Choose the working changes, the last ten commits together, an individual commit or the branch comparison. At 500 px, changes to both sides can appear side by side. At 620 px the last-ten view can show commits and files together. Press Esc to close.
+
+**Appearance.** The terminal and inbox choose wallpapers independently. Windows and Linux accept PNG or JPEG up to 64 MiB and 100 million pixels. Desktop blur uses a single background behind tabs, sidebar, terminal and footer. Its appearance depends on the OS. The terminal reports a warm gray or charcoal gray via OSC 11 to clients that query the background. If an existing CLI keeps its previous colors, try resuming in a new tab.
+
+## Implementation map
 
 | Region | Building blocks |
 | --- | --- |
@@ -35,16 +68,27 @@ Use Herdr App 0.1.21 on Windows x64, macOS Apple Silicon or Linux. Open the app 
 | `bottom` | `perch-tabs` with `footer` and `perch` with `toolbar`. Use `perch-tabs` with `monitor` in the right panel. Open `perch-finder` for a local terminal. Use `run()` for tabs, focus, panel selection and layout changes. |
 | Overlays | Reuse `perch` with `desk`, `gallery`, `wall` or `quick`. Use `openOverlay()` and `closeOverlay()`. Native `gpui-kit` and `gpui-base` views render the five PNG scenes and animated WebP sequences. See [credits](NOTICE.md). |
 
+`act.js` maps working, waiting and completed states to actions. A waiting companion waves once before it waits. Completion triggers a single jump. The sidebar and scene modules keep identical copies because mods cannot import one another.
+
+## Local data and permissions
+
+Perch reads terminal state with Herdr Core, including waiting output via `hc read`. Recent sessions come from `~/.claude` projects, history and tasks and from `~/.codex/state_5.sqlite` and `~/.codex/sessions`. Large records may be incomplete. The monitor inspects foreground terminal process trees and JVM arguments using ps and lsof on macOS, ps and /proc on Linux, or PowerShell and CIM on Windows.
+
+Local tasks live in `data/perch/desk-tasks-v1.json`. The host stores companion choices and appearance preferences. Imported wallpapers are copied to `backgrounds/`. Appearance controls can update `layouts/perch.json` and `layouts.perch` in `settings.json`. Keep a backup before changing them manually.
+
 The CLI helpers use `exec` and `hc`. They inspect local and connected workspaces with Git and Herdr Core, read waiting terminal output, and open local folders through Finder, Explorer or `xdg-open`. macOS uses `sips`, `mkdir`, `cp` and an optional Accessibility menu script. Windows uses PowerShell for directory and lockfile checks. Windows and Linux import local images through the bundled Python helper. A manual reconnect of a replaced machine removes the old registration and adds the replacement. Project actions inspect Swift, JavaScript or Make manifests and launch the selected command only on request. Claude and Codex open through the configured shell. Remote machines, project commands, CLI sessions and user-opened links may use the network.
 
-## Watch out
+## Session deletion
 
-- The package references the host's icons and built-in mods. Use the supplied custom themes so that the sidebar and the terminal share one wallpaper layer. The application can write the installed layout when changing wallpaper or blur. Install a copy, never a symlink into a source checkout.
-- The inbox uses Python 3.9+ standard libraries (`py -3` or `python` on native Windows, `python3` on Unix and in WSL). It reads local Claude and Codex indices, logs and available rate-limit snapshots. No hosted service or third-party helper is required. An absent index or a changed log format can leave history unavailable. Never show an absent quota as zero. See [data access](README.md#数据与权限).
+**Close the corresponding CLI first.** Clicking **删除会话** and then **确认删除，不能撤销** permanently removes local data. The stages below stop at the first failure. A failed operation can leave part of the data already deleted.
+
 - Deletion lives in `mods/perch/erase.py`, apart from the read-only `desk.py`. It runs in three stages and stops at the first one that fails: data private to the session (Claude sidecar, `file-history`, `debug`, `session-env`, `tasks` and `teams`, or Codex `shell_snapshots` and the `generated_images` folders of the session and its subagents, which `codex delete` leaves behind), then the main record (the Claude transcript, or `codex delete --force`, which also removes the threads of its subagents), then the session's lines in the shared `history.jsonl`. There is no undo.
 - Rewrite the prompt history only while holding an OS file lock on `history.jsonl.erase.lock`, through `history.jsonl.erase.tmp`. Never delete the empty lock file. Other tools that delete sessions can share this convention.
-- Claude's `paste-cache` and server-side data are not deleted. The lock does not stop the CLIs from appending, so a prompt line added by another session at the moment of the rewrite can be lost. A Codex session counts as open while a process holds its rollout file (`lsof`, or `/proc` on Linux without it) or the file was written in the last 10 seconds; on native Windows only the 10-second rule applies, so an open session that has been silent longer is not recognized. Report the system's own reason when a step fails.
-- To delete or retry from a terminal, run `python3 "<module folder>/erase.py" <claude|codex> <session id>`, or `py -3 "<module folder>\erase.py" <claude|codex> <session id>` on native Windows (`python` where the `py` launcher is missing). In WSL mode run it inside the distribution. It does not ask for confirmation and is safe to repeat.
-- Restrict text-file opens to supported paths in the recorded project or allowed local rules and skills folders. Resolve paths again at click time. Only accept the known article URL format. Keep task edits under `data/perch/` and use compare-before-write for user settings.
-- Preserve the scoped shortcuts and skip them if already assigned. Window control needs macOS Accessibility permission and a foreground Herdr window. Manual launch buttons assume the relevant CLI supports the arguments in `launch.js`.
-- To reproduce the preview, use fictional workspaces, demo terminal output and simulated Herdr statuses. Keep private conversations, personal wallpapers, role assignments and local tool configuration out of screenshots and distribution.
+- Claude's `paste-cache` and server-side data are not deleted. The lock does not stop the CLIs from appending, so a prompt line added by another session at the moment of the rewrite can be lost. A Codex session counts as open while a process holds its rollout file (`lsof`, or `/proc` on Linux without it) or the file was written in the last 10 seconds. On native Windows only the 10-second rule applies, so an open session that has been silent longer is not recognized. Report the system's own reason when a step fails.
+- To delete or retry from a terminal, run `python3 "<module folder>/erase.py" <claude|codex> <session id>`, or `py -3 "<module folder>\erase.py" <claude|codex> <session id>` on native Windows (`python` where the `py` launcher is missing). In WSL mode run it inside the distribution. The command skips confirmation. Verify the ID before you run it. Retrying skips steps already complete.
+
+## Verify a checkout
+
+Use Node.js 24+ and Python 3.9+ with Herdr installed. From the repository root, run `python3 -B -X utf8 tests/check.py` or, in Windows PowerShell, `py -3 -B -X utf8 tests/check.py`. The Unix wrapper is `sh tests/check.sh`. The checks use temporary profiles and synthetic records. They cover installation, five modules, companion actions, navigation, reports, token accounting and diffs. They do not start paid model sessions.
+
+[Desktop CI](https://github.com/guokuaile/herdr-perch/actions/workflows/desktop.yml) checks Windows x64, macOS ARM64 and Linux x64. Check native rendering, input methods and desktop blur separately on the target desktop. Use fictional workspaces and scripted sessions for screenshots. Keep personal logs, private artwork, machine paths and credentials outside this package.

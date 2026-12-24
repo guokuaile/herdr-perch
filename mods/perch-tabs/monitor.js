@@ -1,4 +1,4 @@
-import { div, svg, PathBuilder, Background } from "gpui-kit";
+import { div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, checking, exec, focused, hc, panes, run, settings, shared, setShared, spaces, terminals, theme, window } from "herdr";
 
@@ -18,16 +18,19 @@ const section = t => v_flex().p(13).gap(9).flex_none().min_w(0).border_b(1).bord
 const provider = s => /claude/i.test(s) ? "claude" : /codex/i.test(s) ? "codex" : "";
 const label = s => s.provider === "claude" ? "Claude Code" : s.provider === "codex" ? "Codex" : s.name || "Terminal";
 
-const dot = color => div().size(7).flex_none().rounded(4).bg(color);
-const paint = (path,color) => globalThis.window.paint_path(path.build(),color).absolute().top(0).left(0).size_full();
+const tokens = n => n == null ? "—" : n >= 1e9 ? +(n/1e9).toFixed(1)+"B" :
+  n >= 1e6 ? +(n/1e6).toFixed(1)+"M" : n>=1000 ? +(n/1000).toFixed(1)+"k" : String(n);
 
-function meter(values,colors,t) {
-  const bar=h_flex().h(5).rounded(3).overflow_hidden().bg(t.border);
-  const total=values.reduce((a,b)=>a+b,0);
-  values.forEach((n,i)=>{
-    if (n>0) bar.child(div().h_full().flex_basis(0).flex_grow(100*n/total).bg(colors[i]));
-  });
-  return bar;
+function mark(s,t) {
+  if (s.provider==="codex") return image("icons/codex.svg").size(16).flex_none();
+  if (s.provider==="claude") return div().size(16).flex_none().rounded(4).bg("#d97757")
+    .flex().items_center().justify_center().child(svg("icons/claude.svg").size(13).text_color("#ffffff"));
+  return glyph("terminal").size(16).text_color(t.muted);
+}
+
+function metric(caption,value,t,color=t.foreground) {
+  return v_flex().flex_1().min_w(0).gap(3).child(detail(caption,t))
+    .child(txt(value,color,16).font_semibold().truncate().tooltip(String(value)));
 }
 
 function emptyView(icon,heading,caption,t) {
@@ -170,7 +173,7 @@ export class SessionMonitor {
   sync(space,cx) {
     if (this.id!==space?.id) {
       this.id=space?.id;this.history=[];this.data=null;this.error=null;this.empty=false;
-      this.job=null;this.index=0;this.source=false;this.folded.clear();this.due=0;
+      this.job=null;this.terminal=null;this.index=0;this.source=false;this.folded.clear();this.due=0;
     }
     if (checking() || !space || space.machine || !cx || !window()?.visible) return;
     const key=JSON.stringify(members(space));
@@ -218,16 +221,14 @@ export class SessionMonitor {
     this.data=null;this.error=null;this.load(cx,true);
   }
 
-  fold(key, text, value, t, content, expanded=false, share=null) {
+  fold(key, text, value, t, content, expanded=false) {
     const open=this.folded.has(key)!==expanded;
     const row=flex().id("fold-"+key).h(26).rounded(4).cursor_pointer().hover(e=>e.bg(t.hover))
       .accessibility_label(text).on_click((_e,cx)=>{
         if (this.folded.has(key)) this.folded.delete(key); else this.folded.add(key);
         cx.notify();
       }).child(glyph(open?"chevron-down":"chevron-right")).child(line(text,t.foreground))
-      .when(share!==null,e=>e.child(meter([share,1-share],[t.accent,t.border],t).w(64).flex_none()
-        .tooltip("占工作区 RSS 的 "+(share*100).toFixed(1)+"%")))
-      .child(txt(value,t.muted).flex_none().when(share!==null,e=>e.w(58).text_right()));
+      .child(txt(value,t.muted).flex_none());
     return v_flex().flex_none().gap(3).child(row).when(open,e=>e.child(content()));
   }
 
@@ -235,63 +236,72 @@ export class SessionMonitor {
     const body=v_flex().flex_none();
     const total=sum(d.sessions,"rss");
     const processes=d.sessions.flatMap(s=>s.processes);
-    const summary=section(t).gap(7)
-      .child(flex().child(dot(t.ansi6)).child(fill(title("工作区内存",t))).child(detail(d.sessions.length+" 个终端   "+processes.length+" 个进程",t)));
-    const current=flex().child(txt(memory(total),t.foreground,26).font_semibold()).child(detail("RSS",t));
     const points=this.history, peak=Math.max(0,...points.map(p=>p.rss));
-    if (points.length>1) current.child(div().flex_1()).child(detail("峰值 "+memory(peak),t));
-    summary.child(current);
+    const summary=section(t).gap(6);
+    const head=flex().child(fill(title("工作区内存",t))).child(detail(d.sessions.length+" 个终端 · "+processes.length+" 个进程",t));
+    const current=flex().child(txt(memory(total),t.foreground,21).font_semibold().tooltip("进程 RSS 合计，包含共享页"))
+      .child(div().flex_1());
     if (points.length>1) {
-      const first=points[0].at, last=points[points.length-1].at;
-      const chart=v_flex().relative().h(62).flex_none().justify_between().accessibility_label("工作区 RSS 趋势，峰值 "+memory(peak));
-      for (let i=0;i<3;i++) chart.child(div().h(1).bg(t.border));
-      const edge=PathBuilder.stroke(2), area=PathBuilder.fill().move_to("0%",62);
-      points.forEach(({at,rss},i)=>{
-        const x=(100*(at-first)/(last-first))+"%", y=60-54*rss/Math.max(peak,1);
-        if (i) edge.line_to(x,y); else edge.move_to(x,y);
-        area.line_to(x,y);
-      });
-      chart.child(paint(area.line_to("100%",62).close(),Background.solid(t.ansi6).opacity(.12)))
-        .child(paint(edge,t.ansi6));
-      summary.child(chart).child(flex().justify_between().child(detail(time(first/1000),t)).child(detail(time(last/1000),t)));
+      const delta=total-points[points.length-2].rss;
+      const change=Math.abs(delta)<524288?"持平":(delta<0?"−":"+")+memory(Math.abs(delta));
+      current.child(line("较上次 "+change,t.muted).text_right().text_size(11.5)).child(detail("峰值 "+memory(peak),t)
+        .tooltip("最近 "+points.length+" 次完整采样 · "+time(points[0].at/1000)+" 至 "+time(points[points.length-1].at/1000)));
     }
+    summary.child(head).child(current);
     const maven=sum(processes.filter(p=>p.name==="Maven"),"rss");
     const jvm=sum(processes.filter(p=>p.name==="ForkedBooter"),"rss");
-    if (maven || jvm) {
-      const parts=[maven,jvm,total-maven-jvm], colors=[t.accent,t.ansi5,t.dim];
-      summary.child(meter(parts,colors,t).flex_none());
-      parts.forEach((value,i)=>{
-        if (value) summary.child(flex().child(dot(colors[i])).child(line(["Maven","测试 JVM","其他"][i],t.muted))
-          .child(txt(memory(value),t.foreground)));
-      });
-    }
+    if (maven||jvm) summary.child(flex().child(line("Maven "+memory(maven)+"   ·   测试 JVM "+memory(jvm),t.muted)));
     body.child(summary);
-    const sessions=section(t).gap(6).child(flex().child(fill(title("终端占用",t))).child(detail("按内存排序",t)));
-    for (const [i,s] of [...d.sessions].sort((a,b)=>b.rss-a.rss).entries()) {
-      const list=new Map();
-      for (const p of s.processes) {
-        if (!list.has(p.name)) list.set(p.name,[]);
-        list.get(p.name).push(p);
-      }
-      sessions.child(this.fold(s.address,label(s)+" · "+s.address,memory(s.rss),t,()=>{
-        const rows=v_flex().pl(10).flex_none().gap(4);
-        for (const [k,ps] of [...list].sort((a,b)=>sum(b[1],"rss")-sum(a[1],"rss"))) {
-          rows.child(this.fold(s.address+"-"+k,k+" × "+ps.length,memory(sum(ps,"rss")),t,()=>{
-            const items=v_flex().flex_none().pl(9).gap(4);
-            if (k==="ForkedBooter") items.child(detail("Maven Surefire / Failsafe 的测试 JVM",t));
-            const record=(name,pid,cpu,rss)=>flex().child(line(name,t.muted)).child(txt(pid,t.muted,11).w(52))
-              .child(txt(cpu,t.foreground,11).w(55)).child(txt(rss,t.foreground,11).w(65));
-            items.child(record("目录","PID","CPU","RSS"));
-            for (const p of ps.slice(0,100)) items.child(record(p.folder||"—",p.pid,p.cpu+"%",memory(p.rss)));
-            if (ps.length>100) items.child(detail("仅展开前 100 个，合计含全部进程。",t));
-            return items;
-          }, k==="ForkedBooter"));
-        }
-        return rows.child(flex().child(detail("CPU "+s.cpu+"%",t)).child(div().flex_1())
-          .child(command("focus-"+s.address,"定位 "+label(s)+" ↗",t,()=>this.jump(s.address))));
-      },i===0,total?s.rss/total:0));
+    const list=section(t).gap(3);
+    const order=[...d.sessions].sort((a,b)=>b.rss-a.rss);
+    const s=order.find(row=>row.address===this.terminal) || order[0];
+    const columns=(name,token,rss,selected=false)=>flex().h(31).px(7).rounded(5)
+      .when(selected,e=>e.bg(t.selected)).child(name)
+      .child(token.w(58).flex_none().text_right()).child(rss.w(64).flex_none().text_right());
+    list.child(columns(line("终端",t.muted),detail("Tokens",t),detail("内存 ↓",t)).h(22));
+    for (const item of order) {
+      const u=item.usage, active=item===s, name=item.provider==="claude"?"Claude":label(item);
+      const text=u?tokens(u.total)+(u.partial||u.stale?"*":""):"—";
+      const identity=flex().flex_1().gap(5).child(mark(item,t)).child(line(name+" · "+item.address,t.foreground));
+      list.child(columns(identity,txt(text,u?t.foreground:t.muted).tooltip(u?(u.partial?"日志片段 · ":u.stale?"上次有效 · ":"")+u.total+" tokens":"暂无用量数据"),
+        txt(memory(item.rss),t.foreground).tooltip("占工作区 RSS 的 "+(total?100*item.rss/total:0).toFixed(1)+"%"),active)
+        .id("mon-terminal-"+item.address).accessibility_label(name+" "+item.address+" · "+text+" tokens · "+memory(item.rss))
+        .cursor_pointer().hover(e=>e.bg(t.hover)).on_click((_e,cx)=>{this.terminal=item.address;cx.notify();}));
     }
-    body.child(sessions);
+    if (order.some(row=>row.usage?.partial||row.usage?.stale)) list.child(detail("* 片段或上次有效记录，选中查看",t).pl(7));
+    body.child(list);
+    if (s) {
+      const stats=section(t).gap(8).child(flex().child(mark(s,t)).child(fill(title(label(s)+" · "+s.address,t)))
+        .child(command("focus-"+s.address,"定位 ↗",t,()=>this.jump(s.address))));
+      const u=s.usage;
+      if (u) {
+        stats.child(flex().p(9).rounded(6).bg(t.chrome)
+          .child(metric("输入",tokens(u.input),t).tooltip(u.input+" tokens，已含缓存"))
+          .child(metric("其中缓存",tokens(u.cached),t).tooltip(u.cached==null?"未报告":u.cached+" tokens，已计入输入"))
+          .child(metric("输出",tokens(u.output),t).tooltip(u.output+" tokens")));
+        stats.child(flex().child(detail(u.partial?"片段":u.stale?"上次有效":"会话累计",t)).child(detail("· "+time(u.at),t))
+          .child(div().flex_1()).child(txt(tokens(u.total)+" tokens",t.foreground,12).tooltip(u.total+" tokens")));
+      } else if (s.provider) stats.child(detail("暂无可核对的用量",t));
+      stats.child(flex().pt(4).child(line("进程",t.muted)).child(detail("CPU "+s.cpu+"%",t)));
+      const groups=new Map();
+      for (const p of s.processes) {
+        if (!groups.has(p.name)) groups.set(p.name,[]);
+        groups.get(p.name).push(p);
+      }
+      for (const [k,ps] of [...groups].sort((a,b)=>sum(b[1],"rss")-sum(a[1],"rss"))) {
+        stats.child(this.fold(s.address+"-"+k,k+" × "+ps.length,memory(sum(ps,"rss")),t,()=>{
+          const items=v_flex().flex_none().pl(7).gap(4);
+          if (k==="ForkedBooter") items.child(detail("Maven Surefire / Failsafe 的测试 JVM",t));
+          const record=(name,pid,cpu,rss)=>flex().child(line(name,t.muted)).child(txt(pid,t.muted,11).w(48).text_right())
+            .child(txt(cpu,t.foreground,11).w(49).text_right()).child(txt(rss,t.foreground,11).w(56).text_right());
+          items.child(record("目录","PID","CPU","RSS"));
+          for (const p of ps.slice(0,100)) items.child(record(p.folder||"—",p.pid,p.cpu+"%",memory(p.rss)));
+          if (ps.length>100) items.child(detail("仅展开前 100 个，合计含全部进程。",t));
+          return items;
+        }, k==="ForkedBooter"));
+      }
+      body.child(stats);
+    }
     const count=d.jobs.filter(j=>j.running).length;
     body.child(section(t).child(flex().child(line("Herdr Core 主进程",t.foreground)).child(txt(d.core==null?"未取得":memory(d.core),t.foreground)))
       .child(detail("主进程单列。RSS 包含共享页，合计为估算值。",t))
@@ -303,71 +313,57 @@ export class SessionMonitor {
   tests(t,d) {
     const body=v_flex().flex_none(), running=d.jobs.filter(j=>j.running), recent=d.jobs.filter(j=>!j.running);
     const jobs=running.length?running:recent, good=sum(jobs,"passed"), bad=sum(jobs,"failed"), skipped=sum(jobs,"skipped");
-    const total=good+bad+skipped, colors=[t.ansi2,t.ansi1,t.dim];
+    const total=good+bad+skipped;
     if (!d.jobs.length) return emptyView("file-text","暂无测试报告",
       "这里显示近 30 分钟内 Maven Surefire、Failsafe 和 Gradle test 生成的 JUnit XML 报告。",t);
-    const header=section(t).child(title(running.length?"构建中 · "+running.length+" 组":"近期测试报告",t));
+    const header=section(t).child(flex().child(fill(title(running.length?"构建中 · "+running.length+" 组":"近期测试报告",t)))
+      .child(detail("已报告",t)).child(txt(total,t.muted)).child(detail("项",t)));
     if (total) {
-      const ring=v_flex().relative().size(86).flex_none().items_center().justify_center()
-        .accessibility_label("已报告 "+total+" 个用例");
-      const legend=v_flex().min_w(0).flex_1().gap(8);
-      let start=-Math.PI/2;
-      [good,bad,skipped].forEach((value,i)=>{
-        const text=["通过","失败","跳过"][i];
-        const share=value/total;
-        const percent=share>0 && share<.01?"<1%":share<1 && share>.99?">99%":Math.round(share*100)+"%";
-        legend.child(flex().child(dot(colors[i])).child(line(text,t.muted))
-          .child(txt(value,t.foreground,13).font_semibold()).child(txt(percent,t.muted,11.5).w(38).text_right()));
-        if (!value) return;
-        const arc=PathBuilder.stroke(8), steps=Math.ceil(share*80);
-        for (let k=0;k<=steps;k++) {
-          const a=start+2*Math.PI*share*k/steps;
-          const x=43+37*Math.cos(a), y=43+37*Math.sin(a);
-          if (k) arc.line_to(x,y); else arc.move_to(x,y);
-        }
-        ring.child(paint(arc,colors[i]));
-        start+=2*Math.PI*share;
-      });
-      ring.child(txt(total,t.foreground,total>9999?12:18).font_semibold()).child(detail("用例",t));
-      header.child(flex().gap(18).child(ring).child(legend));
+      const totals=flex();
+      for (const [caption,n,color] of [["失败",bad,t.ansi1],["通过",good,t.ansi2],["跳过",skipped,t.muted]]) {
+        const p=100*n/total;
+        const pct=p>0&&p<1?"<1%":p>99&&p<100?">99%":Math.round(p)+"%";
+        totals.child(metric(caption,n,t,n?color:t.muted).child(detail(pct,t)));
+      }
+      header.child(totals);
     }
     body.child(header.child(detail(running.length?"仅统计本轮构建已写出的报告。":"近 30 分钟的报告，未关联运行中的会话。",t)));
     const picked=d.jobs.find(j=>j.id===this.job) || jobs.find(j=>j.failed) || jobs[0];
-    for (const group of [running,recent]) {
-      if (!group.length) continue;
-      const list=section(t).child(flex().child(fill(title(group===running?"测试分组":"近期报告",t))).child(detail("通过 / 失败",t)));
-      for (const j of group) {
-        const idx=d.jobs.indexOf(j);
-        list.child(v_flex().id("job-"+idx).flex_none().gap(5).p(7).rounded(6).cursor_pointer().accessibility_label(j.name)
-          .when(j===picked,e=>e.bg(t.selected)).hover(e=>e.bg(t.hover))
-          .on_click((_e,cx)=>{this.job=j.id;this.index=0;this.source=false;cx.notify();})
-          .child(flex().child(line(j.name,t.foreground))
-          .child(detail(j.running?Math.max(0,Math.floor((Date.now()/1000-j.start)/60))+"m · "+(j.address||"并行"):time(j.updated),t))
-          .child(txt(j.passed+" / "+j.failed,j.failed?t.ansi1:t.muted).min_w(56).text_right()))
-          .child(meter([j.passed,j.failed,j.skipped],colors,t).h(4).flex_none()));
-      }
-      body.child(list);
-    }
     const detailBox=section(t), errors=picked.errors, idx=(this.index||0)%Math.max(1,errors.length), err=errors[idx];
-    const head=flex().child(fill(title(picked.name,t)));
+    const head=flex().child(fill(title(picked.name,t))).child(detail(picked.running?"本轮":"近期",t));
     if (errors.length>1) head.child(command("next","下一条 "+(idx+1)+" / "+errors.length+" ›",t,()=>{
       this.index=(idx+1)%errors.length;this.source=false;
     }));
     detailBox.child(head);
     if (err) {
-      detailBox.child(lineText(err.name,t.ansi1));
+      detailBox.child(lineText(err.name,t.ansi1).font_semibold());
       if (err.file) detailBox.child(lineText(err.file+" · 第 "+err.line+" 行",t.muted));
       detailBox.child(v_flex().p(8).rounded(5).flex_none().bg(t.chrome).child(lineText(err.message,t.foreground)));
       if (picked.failed>errors.length) detailBox.child(detail("仅展示前 "+errors.length+" 条失败。",t));
       if (this.source && err.source) detailBox.child(codeLines(err.source.map(([n,s])=>[n+"  "+s,n===err.line?t.ansi1:t.foreground]),t));
     } else {
-      detailBox.child(detail(picked.updated?"已报告的用例没有失败。":"等待构建写出测试报告。",t));
+      detailBox.child(detail(picked.failed?"报告未提供失败详情。":picked.updated?"已报告的用例没有失败。":"等待构建写出测试报告。",t));
     }
     const actions=flex();
     if (picked.address) actions.child(command("locate","定位会话 ↗",t,()=>this.jump(picked.address),true));
     if (err?.source) actions.child(command("source",this.source?"收起源码":"查看源码",t,()=>{this.source=!this.source;}));
     if (picked.address || err?.source) detailBox.child(actions);
-    return body.child(detailBox);
+    body.child(detailBox);
+    for (const group of [running,recent]) {
+      if (!group.length) continue;
+      const list=section(t).gap(4).child(flex().child(fill(title(group===running?"测试分组":"近期报告",t))).child(detail("通过 / 失败 / 跳过",t)));
+      for (const j of group) {
+        const idx=d.jobs.indexOf(j);
+        list.child(flex().id("job-"+idx).h(32).px(7).rounded(5).cursor_pointer().accessibility_label(j.name)
+          .when(j===picked,e=>e.bg(t.selected)).hover(e=>e.bg(t.hover))
+          .on_click((_e,cx)=>{this.job=j.id;this.index=0;this.source=false;cx.notify();})
+          .child(line(j.name,t.foreground))
+          .child(detail(j.running?Math.max(0,Math.floor((Date.now()/1000-j.start)/60))+"m · "+(j.address||"并行"):time(j.updated),t))
+          .child(txt(j.passed+" / "+j.failed+" / "+j.skipped,j.failed?t.ansi1:t.muted).min_w(75).text_right()));
+      }
+      body.child(list);
+    }
+    return body;
   }
 
   conflicts(t,d) {
@@ -378,28 +374,26 @@ export class SessionMonitor {
     if (shown.length<d.conflicts.length) list.child(section(t).child(flex().child(command("restore","恢复忽略的提醒",t,()=>{
       setShared(this.ns+".monitor.ignored",ignored.filter(k=>!d.conflicts.some(c=>c.key===k)));
     }))));
-    for (const c of shown) {
-      const key=c.key, card=section(t);
+    if (shown.length) list.child(section(t).child(title(shown.length+" 个文件被多个会话写入",t))
+      .child(txt("2 分钟内先后写入同一文件，未必发生了覆盖。",t.muted,11.8)));
+    for (const [index,c] of shown.entries()) {
+      const key=c.key, card=section(t).gap(7);
       const delta=Math.round(c.events[c.events.length-1].time-c.events[0].time);
       card.child(flex().child(glyph("file-text")).child(fill(title(c.file.split("/").pop(),t)).tooltip(c.file))
-        .child(detail("相隔 "+delta+" 秒",t))).child(lineText(c.root+" / "+c.file,t.muted));
-      const timeline=v_flex().flex_none().relative();
-      timeline.child(div().absolute().top(15).bottom(15).left(5).w(1).bg(t.dim));
+        .child(txt("相隔 "+delta+" 秒",t.blocked,11.8))).child(lineText(c.root+" / "+c.file,t.muted));
+      const writers=v_flex().flex_none().gap(2).p(6).rounded(6).bg(t.chrome);
       for (const [i,e] of c.events.entries()) {
-        const color=e.provider==="claude"?t.blocked:t.accent;
-        const marker=div().size(11).flex_none().rounded(6).bg(color).border(2).border_color(t.background);
-        timeline.child(flex().h(30).child(marker).child(line(label(e)+" · "+e.session,t.foreground))
+        writers.child(flex().h(25).child(mark(e,t)).child(line(label(e)+" · "+e.session,t.foreground))
           .child(detail(time(e.time),t))
           .child(command("jump-"+key+i,"定位 ↗",t,()=>this.jump(e.address))));
       }
-      card.child(timeline);
+      card.child(writers);
       if (c.diff.length) card.child(this.fold(key,"工作文件与 HEAD","最多 25 行",t,()=>{
         const lines=c.diff.map(s=>[s,s.startsWith("+")?t.ansi2:s.startsWith("-")?t.ansi1:t.muted]);
         return codeLines(lines,t);
-      },true));
+      },index===0));
       else card.child(detail("当前未取得可预览的文本差异。",t));
-      card.child(detail("同文件写入不代表已发生覆盖。",t))
-        .child(flex().child(command("to-tests-"+key,"查看测试 →",t,cx=>this.select("tests",cx)))
+      card.child(flex().child(command("to-tests-"+key,"查看测试 →",t,cx=>this.select("tests",cx)))
           .child(div().flex_1()).child(command("ignore-"+key,"忽略本次",t,()=>{
             setShared(this.ns+".monitor.ignored",[...this.ignored(),key].slice(-64));
           })));

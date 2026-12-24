@@ -30,6 +30,138 @@ def stamp(t):
     return datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat()
 
 
+class UsageTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path=Path(tmp.name)/'rollout.jsonl'
+        self.now=time.time()
+
+    def rows(self, *events):
+        write(self.path,''.join(json.dumps(e)+'\n' for e in events))
+
+    def usage(self,sid,provider):
+        state=writes.UsageState(sid,provider)
+        list(writes.writes(self.path,sid,provider,None,self.now,self.now-900,set(),state))
+        return state.result()
+
+    def test_claude_repeated_message_and_other_session(self):
+        def event(sid, mid, inp, out, cache, offset):
+            return dict(timestamp=stamp(self.now+offset),type='assistant',sessionId=sid,
+                        message=dict(id=mid,usage=dict(input_tokens=inp,output_tokens=out,
+                                          cache_read_input_tokens=cache,cache_creation_input_tokens=0)))
+        self.rows(event(SID1,'m1',2,4,20,-5),event(SID1,'m1',2,9,20,-4),
+                  event(SID2,'secret',900,900,900,-3),event(SID1,'m2',1,1,3,-2))
+        got=self.usage(SID1,'claude')
+        self.assertEqual({k:got[k] for k in ('total','input','output','cached','partial')},
+                         dict(total=36,input=26,output=10,cached=23,partial=False))
+        self.assertAlmostEqual(got['at'],self.now-2,places=1)
+
+    def test_codex_latest_report_and_partial_tail(self):
+        def event(total,inp,out,cached,offset):
+            return dict(timestamp=stamp(self.now+offset),type='event_msg',payload=dict(type='token_count',
+                        info=dict(total_token_usage=dict(total_tokens=total,input_tokens=inp,
+                                         output_tokens=out,cached_input_tokens=cached))))
+        self.rows(event(20,15,5,3,-4),event(50,40,10,8,-3),event(45,40,5,41,0),
+                  dict(timestamp=stamp(self.now-2),type='event_msg',payload=dict(type='token_count',info={})))
+        got=self.usage(SID1,'codex')
+        self.assertEqual([got[k] for k in ('total','input','output','cached','partial')],[50,40,10,8,False])
+        write(self.path,'x'*writes.TAIL_BYTES+'\n'+json.dumps(event(55,44,11,9,-1))+'\n')
+        got=self.usage(SID1,'codex')
+        self.assertEqual(got['total'],55)
+        self.assertFalse(got['partial'])
+
+    def test_missing_cache_is_not_a_reported_zero(self):
+        usage=dict(input_tokens=7,output_tokens=4,total_tokens=11)
+        self.rows(dict(timestamp=stamp(self.now-2),type='event_msg',
+                       payload=dict(type='token_count',info=dict(total_token_usage=usage))))
+        self.assertIsNone(self.usage(SID1,'codex')['cached'])
+
+    def test_claude_usage_does_not_cross_sessions_or_sidechains(self):
+        event=dict(timestamp=stamp(self.now-1),type='assistant',sessionId=SID1,
+                   message=dict(id='a',usage=dict(input_tokens=10,output_tokens=5,cache_creation_input_tokens=3)))
+        self.rows(event,dict(event,isSidechain=True,message=dict(id='extra',usage=event['message']['usage'])),
+                  dict(event,sessionId=SID2),dict(event,isSynthetic=True),
+                  dict(event,message=dict(id='other',usage=dict(input_tokens=-2,output_tokens=1))))
+        result=self.usage(SID1,'claude')
+        self.assertEqual((result['total'],result['cached'],result['partial']),(18,3,True))
+
+    def test_missing_claude_message_usage_marks_subtotal(self):
+        row=dict(type='assistant',sessionId=SID1,timestamp=stamp(self.now-2))
+        for empty in (None,{},[]):
+            self.rows(dict(row,message=dict(id='a',usage=dict(input_tokens=10,output_tokens=3))),
+                      dict(row,message=dict(id='b',usage=empty)))
+            got=self.usage(SID1,'claude')
+            self.assertEqual((got['total'],got['partial']),(13,True))
+
+    def test_invalid_newer_codex_count_retains_timestamp_and_flags_last_known(self):
+        def report(n,seconds):
+            return dict(timestamp=stamp(self.now-seconds),type='event_msg',payload=dict(type='token_count',
+                        info=dict(total_token_usage=dict(total_tokens=n,input_tokens=8,output_tokens=4))))
+        self.rows(report(12,6),report(4,5))
+        got=self.usage(SID1,'codex')
+        self.assertTrue(got.get('stale'))
+        self.assertEqual(got['total'],12)
+        self.assertAlmostEqual(got['at'],self.now-6,places=1)
+        self.rows(report(12,6),report(4,5),report(15,2))
+        self.assertFalse(self.usage(SID1,'codex').get('stale'))
+
+    def test_two_real_rollouts_do_not_assign_a_random_total(self):
+        home=self.path.parent.resolve()
+        paths=[]
+        for sid,total in [(SID1,25),(SID2,68)]:
+            path=home/'.codex'/'sessions'/('rollout-'+sid+'.jsonl')
+            meta=dict(timestamp=stamp(self.now-10),type='session_meta',payload=dict(id=sid))
+            usage=dict(total_tokens=total,input_tokens=total-5,output_tokens=5)
+            count=dict(timestamp=stamp(self.now-1),type='event_msg',payload=dict(type='token_count',
+                       info=dict(total_token_usage=usage)))
+            write(path,json.dumps(meta)+'\n'+json.dumps(count)+'\n')
+            paths.append(str(path))
+        row=dict(provider='codex',front=42,address='t1')
+        for opened,n in [([paths[0]],25),([paths[1]],68),(paths,None),(paths[::-1],None)]:
+            writes.collect([row],{42:opened},self.now,False,set(),home=home,usage_detail=True)
+            self.assertEqual(row.get('usage',{}).get('total'),n)
+
+        # A partially initialized second rollout can be the active session.
+        write(Path(paths[1]),'{"type":"session_meta"')
+        writes.collect([row],{42:paths},self.now,False,set(),home=home,usage_detail=True)
+        self.assertNotIn('usage',row)
+        unrelated=str(home/'.codex'/'history.jsonl')
+        writes.collect([row],{42:[paths[0],unrelated]},self.now,False,set(),home=home,usage_detail=True)
+        self.assertEqual(row['usage']['total'],25)
+
+    def test_unknown_or_ambiguous_attribution(self):
+        self.rows(dict(timestamp=stamp(self.now-1),type='assistant',sessionId=SID1,
+                       message=dict(id='m',usage=dict(input_tokens=-1,output_tokens=4))))
+        self.assertIsNone(self.usage(SID1,'claude'))
+        rows=[dict(provider='codex',front=42,address='t1')]
+        with patch.object(writes,'codex_logs',return_value=iter([(SID1,self.path,None),(SID2,self.path,None)])):
+            writes.collect(rows,{42:[str(self.path)]},self.now,False,set(),usage_detail=True)
+        self.assertNotIn('usage',rows[0])
+
+    def test_resource_usage_shares_one_bounded_read_and_idle_session(self):
+        event=dict(timestamp=stamp(self.now-3600),type='event_msg',payload=dict(type='token_count',
+                   info=dict(total_token_usage=dict(total_tokens=13,input_tokens=10,output_tokens=3,cached_input_tokens=7))))
+        self.rows(event)
+        rows=[dict(provider='codex',front=42,address='t1',since=self.now-7200)]
+        with patch.object(writes,'codex_logs',return_value=iter([(SID1,self.path,None)])),patch.object(writes,'writes',wraps=writes.writes) as reader:
+            hits=writes.collect(rows,{42:[str(self.path)]},self.now,False,set(),usage_detail=True)
+            self.assertEqual(reader.call_count,1)
+        self.assertEqual(hits,[])
+        self.assertEqual(rows[0]['usage']['total'],13)
+
+    def test_claude_partial_and_synthetic_are_explicit(self):
+        def event(mid,inp,extra=None):
+            msg=dict(id=mid,model='test',usage=dict(input_tokens=inp,output_tokens=2))
+            if extra: msg.update(extra)
+            return dict(timestamp=stamp(self.now-2),type='assistant',sessionId=SID1,message=msg)
+        self.rows(event('old',10),event('synthetic',999,dict(model='<synthetic>')),event('new',3))
+        with patch.object(writes,'TAIL_BYTES',len(json.dumps(event('new',3)))+4):
+            got=self.usage(SID1,'claude')
+        self.assertEqual(got['total'],5)
+        self.assertTrue(got['partial'])
+
+
 class Monitor(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
