@@ -70,6 +70,8 @@
 
 Workspaces 用新芽标识项目。尚未启动 AI 时，侧栏展示工作区伙伴。会话启动后，大角色跟随当前分屏。角色按轮次洗牌，已有绑定优先保留。展开会话可以看子助手。
 
+Claude Code 或 Codex 在自己进程里派出的子 agent 没有独立终端。栖木把正在干活的缩进列在所属会话下面，显示它的名字或被派去做的事，转圈表示还在跑。会话自己停了但子 agent 还在跑时，它留在 Working。悬停看补充说明，点击回到所属分屏，干完即消失。Codex 要用 `--no-daemon` 启动：不带时线程放在后台守护进程里，分屏下面不会出子行。CodeBuddy 的会话向 Herdr 上报状态时，同样会列出它的子 agent。
+
 **Interrupted** 排在 Needs input 之后。最后一轮被接口报错结束的会话（额度用完、连接失败、登录过期）会在行下方显示报错原文，不再看起来像正常跑完。点一下跳到那个分屏。栖木不会自动重试，也不会替你输入。
 
 会话停下后，标题右侧的数字说明它还差什么：橙点是未提交的条目数，**↑** 是已提交未推送的提交数。统计范围是这个会话写过文件、执行过 Git 改动命令或运行过可能改文件的命令的仓库，加上分屏当前目录所在的仓库，所以工作区目录下放着多个仓库时也能逐个算到。鼠标停在数字上，右侧卡片按仓库列出。数字旁出现 **?** 表示有一部分没查到，卡片里会说明缺的是什么。全部提交并推送后不显示。
@@ -93,7 +95,7 @@ Workspaces 用新芽标识项目。尚未启动 AI 时，侧栏展示工作区�
 
 ## 数据与权限
 
-- **会话内容**。在线页使用 Herdr 的工作区、窗格和会话状态。等待输入时会用 `hc read` 读取对应终端内容以提取问题，不自动发出回复。最近会话读取本机 `~/.claude` 下的历史、项目与任务，以及 `~/.codex/state_5.sqlite` 和 `~/.codex/sessions`。只有你两次点击确认「删除会话」时，才删除这一个会话的本机记录。大文件按片段读取，记录可能不完整。在线会话和历史记录不会靠同名目录强行配对。
+- **会话内容**。在线页使用 Herdr 的工作区、窗格和会话状态。等待输入时会用 `hc read` 读取对应终端内容以提取问题，不自动发出回复。最近会话读取本机 `~/.claude` 下的历史、项目与任务，以及 `~/.codex/state_5.sqlite` 和 `~/.codex/sessions`。只有你两次点击确认「删除会话」时，才删除这一个会话的本机记录。大文件按片段读取，记录可能不完整。在线会话和历史记录不会靠同名目录强行配对。有会话在工作或还查得到子 agent 时，侧栏每 4 秒读一次这些子 agent 记录的末尾 256 KiB，其余时候约每分钟一次（Windows 不走 WSL 时一律每分钟一次，因为那里列进程要启动 PowerShell），Claude Code 另读记录旁的 `.meta.json` 和 `~/.claude/teams` 下该会话团队的 `config.json`，只取名字和一句任务说明，不保存。
 - **本机监控**。在前台定期读取当前工作区的本机终端、进程树和 JVM 启动参数。macOS 使用 ps 和 lsof，Linux 使用 ps 和 /proc，Windows 使用 PowerShell 和 CIM，CPU 数值在 Windows 上为进程启动以来的平均值。内存按进程 RSS 相加，可能重复计算共享页，Herdr Core 主进程单列。资源页只在内存中保留当前工作区最近 30 个完整采样。选中终端看进程与用量。峰值和相邻变化来自同一组采样，切换工作区、更换终端或间隔超过 20 秒时重新计数。
 - **会话 Token**。打开 Resources 才会统计。每份日志最多读取末尾 3 MiB 的事件。CodeBuddy CLI 用本机前台进程号和启动时间核对 `~/.codebuddy/sessions` 中的登记，只读取 `~/.codebuddy/projects` 下唯一匹配的会话日志。回复与工具调用按消息 ID 去重，输入已含缓存命中。Claude 按主会话的消息 ID 去重，输入包含缓存读取和写入。Codex 取最近有效的累计值，缓存命中已包含在输入里。一个进程同时带多个子助手时，按父会话 ID 核对完整关系，只取唯一主会话的读数。
 - **测试与写入提醒**。从构建及终端目录查找 Maven Surefire、Failsafe 与 Gradle test 的 JUnit XML。运行中只统计符合构建开始时间的报告，同目录并行构建可能合并。按会话进程和日志归属核对最近 15 分钟内的 Claude 编辑工具与 Codex 补丁记录，仅计明确成功的写入。普通 shell 写入、进程归属不明、缺失或过大的日志可能漏报。提醒表示同时改过同一文件，是否相互覆盖需看差异。忽略只保存该次提醒的摘要标识。
@@ -116,4 +118,4 @@ Workspaces 用新芽标识项目。尚未启动 AI 时，侧栏展示工作区�
 
 ## 开发验证
 
-启动过 Herdr 并安装 Node.js 24+ 后，在仓库根目录运行 `python3 -B -X utf8 tests/check.py`，Windows 用 `py -3 -B -X utf8 tests/check.py`。macOS 和 Linux 也可用 `sh tests/check.sh`。[三端检查](https://github.com/guokuaile/herdr-perch/actions/workflows/desktop.yml) 固定使用 Herdr App 0.1.21，覆盖 Windows x64、macOS ARM64 和 Linux x64。图形界面、系统输入法和桌面模糊效果需在具体桌面上验证。脚本在临时副本里检查五个模块，读取 Herdr 自带的图标，使用合成记录测试会话历史，并核对动作、移动、分屏、导航和差异比较。测试不启动真实模型会话。
+启动过 Herdr 并安装 Node.js 24+ 后，在仓库根目录运行 `python3 -B -X utf8 tests/check.py`，Windows 用 `py -3 -B -X utf8 tests/check.py`。macOS 和 Linux 也可用 `sh tests/check.sh`。[三端检查](https://github.com/guokuaile/herdr-perch/actions/workflows/desktop.yml) 固定使用 Herdr App 0.1.21，覆盖 Windows x64、macOS ARM64 和 Linux x64。图形界面、系统输入法和桌面模糊效果需在具体桌面上验证。脚本在临时副本里检查五个模块，读取 Herdr 自带的图标，使用合成记录测试会话历史和子 agent 子行，并核对动作、移动、分屏、导航和差异比较。测试不启动真实模型会话。

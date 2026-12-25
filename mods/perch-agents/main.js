@@ -80,6 +80,30 @@ const MONO = () => settings().font_family || "JetBrains Mono";
 const provider = (s) => /claude/i.test(s) ? "claude" : /codex/i.test(s) ? "codex" :
   /^(?:codebuddy(?:[ -]code)?|cbc)(?:\.exe)?$/i.test(s) ? "codebuddy" : "";
 const localTerminal = (id) => typeof id === "string" && /^t[0-9A-Za-z]+$/.test(id);
+// What the read-only scripts are told about a session.
+const described = (a, k) => ({ address: a.address, pid: k.pid, front: k.foreground?.pid, since: (k.created_ms || 0) / 1000,
+  cwd: k.foreground?.cwd || k.cwd || "", provider: provider(k.report?.app || a.app || k.program?.name || "") });
+// A helper inside a program has no terminal to take a program from: its row shows the mark of the program that runs it.
+const MARKS = { claude: { key: "claude" }, codex: { key: "codex" } };
+// The same launcher as the monitor's: python3, or the Windows launcher, or inside WSL.
+// `request` is told the app's folder as the script will see it.
+async function python(script, request, timeout) {
+  const win = window()?.platform === "windows", guest = win && settings().wsl;
+  let dir = appHome();
+  if (guest) {
+    const r = await exec("wslpath", ["-u", dir], { on: null, timeout: 4000 });
+    if (r.code !== 0 || !r.stdout.startsWith("/")) throw new Error("WSL path");
+    dir = r.stdout.trimEnd();
+  }
+  const args = ["-IBS", "-X", "utf8", dir + "/mods/perch-tabs/" + script, JSON.stringify(request(dir))];
+  const options = { on: null, timeout };
+  if (!win || guest) return exec("python3", args, options);
+  try { return await exec("py", ["-3", ...args], options); }
+  catch (e) {
+    if (!String(e).includes("cannot run py:")) throw e;
+    return exec("python", args, options);
+  }
+}
 // Where a family sits. A helper still working or needing input places its parent, unless the
 // parent needs input itself: a parent's done isn't the end of the turn while a helper works.
 // A helper's done is its own row's news and moves nothing.
@@ -163,9 +187,21 @@ export default class Agents extends View {
     this.polled = "";
     // Someone else may commit or push in between: look again while the window shows.
     if (!checking()) this.stateClock = cx.timer.every(60000, (cx) => { if (window()?.visible) this.poll(cx); });
+    // Helpers at work inside each session's own program: the sub-agents in its process.
+    // Herdr has no terminal for these, so a look reads them off this computer.
+    this.inner = new Map();
+    this.innerMark = "{}";
+    this.insideSaid = new Set();
+    // shortcut: on Windows outside WSL the script starts PowerShell to list processes, too much for every four
+    // seconds: helpers are looked for once a minute there, and whenever a session changes state. List processes
+    // without PowerShell to look as often as elsewhere.
+    const slow = window()?.platform === "windows" && !settings().wsl;
+    // On that clock every tick looks: holding one back would leave two minutes between looks.
+    this.quietGap = slow ? 0 : 55000;
+    if (!checking()) this.innerClock = cx.timer.every(slow ? 60000 : 4000, (cx) => { if (window()?.visible) this.lookInside(cx); });
   }
 
-  close() { this.refresh?.cancel(); this.stageClock?.cancel(); this.stateClock?.cancel(); }
+  close() { this.refresh?.cancel(); this.stageClock?.cancel(); this.stateClock?.cancel(); this.innerClock?.cancel(); }
 
   // One look at every local session, one at a time; a change during a look earns another.
   // Read-only: the script reads session logs and asks git for status.
@@ -193,29 +229,9 @@ export default class Agents extends View {
             if (info?.address !== a.address || info.state !== "live") continue;
             k = info;
           }
-          sessions.push({ address: a.address, pid: k.pid, front: k.foreground?.pid, since: (k.created_ms || 0) / 1000,
-            cwd: k.foreground?.cwd || k.cwd || "", provider: provider(k.report?.app || a.app || k.program?.name || "") });
+          sessions.push(described(a, k));
         }
-        // The same launcher as the monitor's: python3, or the Windows launcher, or inside WSL.
-        const win = window()?.platform === "windows", guest = win && settings().wsl;
-        let dir = appHome();
-        if (guest) {
-          const r = await exec("wslpath", ["-u", dir], { on: null, timeout: 4000 });
-          if (r.code !== 0 || !r.stdout.startsWith("/")) throw new Error("WSL path");
-          dir = r.stdout.trimEnd();
-        }
-        const args = ["-IBS", "-X", "utf8", dir + "/mods/perch-tabs/session_state.py",
-          JSON.stringify({ sessions, cache: dir + "/data/perch-agents/touched-v1.json" })];
-        const options = { on: null, timeout: 20000 };
-        let out;
-        if (!win || guest) out = await exec("python3", args, options);
-        else {
-          try { out = await exec("py", ["-3", ...args], options); }
-          catch (e) {
-            if (!String(e).includes("cannot run py:")) throw e;
-            out = await exec("python", args, options);
-          }
-        }
+        const out = await python("session_state.py", (dir) => ({ sessions, cache: dir + "/data/perch-agents/touched-v1.json" }), 20000);
         if (out.code === 0 && look === this.looks) {
           const found = JSON.parse(out.stdout).sessions, last = this.extra;
           this.extra = new Map(list.flatMap((a) => found[a.address] ? [[a.address, { ...found[a.address], stamp: a.since }]]
@@ -229,6 +245,56 @@ export default class Agents extends View {
       this.polling = false;
       cx.notify();
       if (this.again) this.poll(cx);
+    });
+  }
+
+  // Which helpers are at work inside each local session's own program, one look at a time.
+  // Read-only: the script reads the sessions' own records and lists processes.
+  // `changed`: a session has just changed state. That look is never held back: a session that starts a helper
+  // and ends its turn at once is quiet by the time the helper can be seen.
+  lookInside(cx, changed = false) {
+    if (checking()) return;
+    // A look that never returns must not block every later one. A change of state meanwhile earns one more.
+    if (this.insideBusy && Date.now() - this.insideAt < 15000) { this.insideAgain ||= changed; return; }
+    // shortcut: a terminal whose record does not name its processes is left out. Ask hc for them, as poll()
+    // does, if sessions on such terminals turn out to run helpers that never show.
+    const live = new Map(terminals().filter((k) => k.state === "live" && localTerminal(k.address) && k.pid && k.foreground?.pid).map((k) => [k.address, k]));
+    const list = agents().filter((a) => live.has(a.address));
+    if (!list.length && !this.inner.size) return;
+    // Only a session at work starts a helper. With none at work and no helper known there is little to find:
+    // such a list is looked at about once a minute, which makes up for a look that failed or one that came
+    // before a helper's record did.
+    const quiet = !this.inner.size && !list.some((a) => a.status === "working");
+    if (quiet && !changed && Date.now() - (this.insideAt ?? 0) < this.quietGap) return;
+    this.insideBusy = true;
+    this.insideAt = Date.now();
+    this.insideAgain = false;
+    const look = this.insideLooks = (this.insideLooks ?? 0) + 1;
+    cx.spawn(async (cx) => {
+      let found = {}, trouble = "";
+      try {
+        const out = await python("session_helpers.py", () => ({ sessions: list.map((a) => described(a, live.get(a.address))) }), 10000);
+        if (out.code === 0) found = JSON.parse(out.stdout).sessions;
+        else trouble = "exit " + out.code + " " + String(out.stderr ?? "").trim().split("\n").pop();
+      } catch (e) {
+        // A look that failed shows no helpers: a row that cannot be confirmed must not go on spinning.
+        trouble = String(e);
+      }
+      // An abandoned look that returns after all changes nothing.
+      if (look !== this.insideLooks) return;
+      this.insideBusy = false;
+      // Said once for each cause: a look that keeps failing would otherwise look like no helpers at all.
+      if (trouble && !this.insideSaid.has(trouble)) {
+        this.insideSaid.add(trouble);
+        console.log("perch-agents: could not look for helpers inside sessions: " + trouble.slice(0, 300));
+      }
+      const mark = JSON.stringify(found);
+      if (mark !== this.innerMark) {
+        this.innerMark = mark;
+        this.inner = new Map(Object.entries(found));
+        cx.notify();
+      }
+      if (this.insideAgain) this.lookInside(cx, true);
     });
   }
 
@@ -391,9 +457,15 @@ export default class Agents extends View {
     run("terminal.peek", { terminal: addr });
   }
 
-  // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
+  // Live sub-agents of `addr`, depth first, each with the tree lines in front of it: its helper terminals,
+  // then the helpers inside its own program, shaped like terminals so that both are drawn, counted and ranked alike.
   tree(all, addr, lead = []) {
-    const kids = all.filter((k) => k.parent === addr && k.state === "live");
+    const inside = this.inner.get(addr) ?? [];
+    // A program without a mark here takes the one of the session it runs in.
+    const own = inside.length ? all.find((k) => k.address === addr)?.program : undefined;
+    const kids = [...all.filter((k) => k.parent === addr && k.state === "live"),
+      ...inside.map((h) => ({ address: addr + "#" + h.id, parent: addr, state: "live", status: "working",
+        name: h.name, note: h.note, inside: true, program: MARKS[h.app] ?? own }))];
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
       return [
@@ -409,7 +481,7 @@ export default class Agents extends View {
     const on = k.address === shown;
     return h_flex()
       .id(`sub-${k.address}`)
-      .tooltip([k.name || k.template || k.address,k.cwd].filter(Boolean).join("\n"))
+      .tooltip([k.name || k.template || k.address, k.note, k.cwd].filter(Boolean).join("\n"))
       .pl(39)
       .pr(8)
       .rounded(8)
@@ -420,7 +492,9 @@ export default class Agents extends View {
       .text_size(12.5)
       .when(on, (el) => el.bg(t.raised))
       .hover((s) => s.bg(t.hover))
-      .on_click(() => (this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)))
+      // A helper inside a program has no terminal of its own to show: its row leads to the session that runs it.
+      .on_click(() => (k.inside ? run("pane.focus", { terminal: k.parent })
+        : this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)))
       .children(s.lines.map(l => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
@@ -459,7 +533,7 @@ export default class Agents extends View {
     const now = Date.now();
     this.track(list, now);
     const mark = list.map((a) => [a.address, a.status, a.since].join(":")).join("|");
-    if (mark !== this.polled) { this.polled = mark; this.poll(cx); }
+    if (mark !== this.polled) { this.polled = mark; this.poll(cx); this.lookInside(cx, true); }
     const pending = list.filter(a => a.status === "blocked");
     const helpers = all.filter(k => k.parent && k.state === "live" && !this.listed.has(k.address) && kidStatus(k, this.listed) === "blocked");
     this.readAsks(collapsed ? [] : [...pending,...helpers], cx);

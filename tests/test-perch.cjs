@@ -5,7 +5,7 @@ const shell={window:()=>({platform:process.platform==="win32"?"windows":"linux"}
 readTextFile:async p=>{if(!fs.existsSync(p))return null;if(fs.statSync(p).size>1048576)throw Error("Text file exceeds 1 MiB");return fs.readFileSync(p,"utf8")}};
 const local=new Map();
 const api={...shell,props:()=>({}),checking:()=>false,window:()=>({visible:true}),localStorage:{getItem:k=>local.get(k),setItem:(k,v)=>local.set(k,v),removeItem:k=>local.delete(k)}};
-const {Agents,question,RANK,SIGNAL,SECTION,SECTION_STATUS,familyRank,CUT}=vm.runInNewContext(read('perch-agents/main')+'\n;({Agents,question,RANK,SIGNAL,SECTION,SECTION_STATUS,familyRank,CUT})',api);
+const {Agents,question,RANK,SIGNAL,SECTION,SECTION_STATUS,familyRank,CUT,kidStatus}=vm.runInNewContext(read('perch-agents/main')+'\n;({Agents,question,RANK,SIGNAL,SECTION,SECTION_STATUS,familyRank,CUT,kidStatus})',api);
 assert.deepEqual(Object.keys(SIGNAL).sort((a,b)=>SIGNAL[b]-SIGNAL[a]),['blocked','working','idle','done'],
   'A folded group shows running work before idle or finished sessions');
 for(const [own,kids,place] of [['done',['working'],'working'],['done',['working','blocked'],'blocked'],['done',['done'],'done'],['done',[],'done'],
@@ -144,6 +144,215 @@ console.log('agents: done → viewed → reopened, focus completion, question ex
     console.log('delivery: one look, single flight, stale errors dropped, stuck look abandoned, card states, Windows and WSL launchers OK');
   });
 }
+queue(async()=>{
+  // Helpers at work inside a session's own program have no terminal: one read-only look at a time finds
+  // them, and they are drawn in the same tree as the helper terminals.
+  const prior={...api};
+  const calls=[],jobs=[],ran=[],said=[],state={t1:'working'};let reply,fail=false,checkingNow=false,notes=0,platform,wsl;
+  // The script comes just before the request, whichever launcher runs it.
+  const helpers=args=>String(args.at(-2)).endsWith('/session_helpers.py');
+  const inside=()=>calls.filter(([,args])=>helpers(args));
+  const answer=rows=>({code:0,stdout:JSON.stringify({sessions:rows})});
+  const found={t1:[{id:'agent-a',name:'Find the bug',note:'Explore',app:'claude'},{id:'agent-b',name:'reviewer',note:'Check the patch',app:'claude'}]};
+  Object.assign(api,{checking:()=>checkingNow,appHome:()=>'/home/app',window:()=>({visible:true,platform}),settings:()=>({wsl}),
+    agents:()=>[{address:'t1',status:state.t1,since:5,app:'claude-code'},{address:'t2',status:'idle',since:7,app:'codex'},
+      {address:'vps/t3',status:'working',since:1},{address:'t4',status:'working',since:1},{address:'t5',status:'working',since:2,app:'codebuddy'}],
+    // Remote, exited, and one whose record names no processes: none of them is asked about.
+    terminals:()=>[{address:'t1',state:'live',pid:11,foreground:{pid:12,cwd:'/w/a'},created_ms:3000,report:{app:'claude-code'}},
+      {address:'t2',state:'live',pid:21,foreground:{pid:22},created_ms:9000,report:{app:'codex'}},{address:'vps/t3',state:'live',pid:1,foreground:{pid:2}},
+      {address:'t4',state:'exited',pid:5,foreground:{pid:6}},{address:'t5',state:'live',report:{app:'codebuddy'}}],
+    hc:async()=>assert.fail('the look asks hc nothing'),console:{log:text=>said.push(text)},
+    exec:async (cmd,args,options)=>{calls.push([cmd,args,options]);if(fail)throw Error(fail);
+      if(cmd==='wslpath')return {code:0,stdout:'/mnt/c/app\n'};
+      return helpers(args)?reply:answer({})}});
+  const sched={...cx,notify(){notes++},spawn:fn=>jobs.push(fn(sched))};
+  const settle=async()=>{while(jobs.length)await jobs.shift()};
+  const v=new Agents();v.init({},cx);
+  reply=answer(found);
+  v.lookInside(sched);v.lookInside(sched);await settle();
+  assert.equal(calls.length,1,'one look at a time');
+  const [cmd,args,options]=calls[0];
+  assert.deepEqual(plain([cmd,args.slice(0,4),options]),['python3',['-IBS','-X','utf8','/home/app/mods/perch-tabs/session_helpers.py'],{on:null,timeout:10000}]);
+  assert.deepEqual(JSON.parse(args[4]),{sessions:[{address:'t1',pid:11,front:12,since:3,cwd:'/w/a',provider:'claude'},
+    {address:'t2',pid:21,front:22,since:9,cwd:'',provider:'codex'}]});
+  assert.deepEqual(plain([...v.inner]),[['t1',found.t1]]);assert.equal(notes,1);
+  v.lookInside(sched);await settle();
+  assert.equal(notes,1,'the same answer redraws nothing');
+  // The same launchers as the other look: py -3 on Windows, python3 inside WSL with the folder as WSL sees it.
+  platform='windows';calls.length=0;v.lookInside(sched);await settle();
+  assert.deepEqual(plain(calls.map(c=>[c[0],c[1][0]])),[['py','-3']]);
+  wsl='Ubuntu';calls.length=0;v.lookInside(sched);await settle();
+  assert.deepEqual(plain(calls.map(c=>c[0])),['wslpath','python3']);
+  assert.equal(calls[1][1][3],'/mnt/c/app/mods/perch-tabs/session_helpers.py');
+  // Listing processes costs a PowerShell start on Windows outside WSL: there the clock is a minute, elsewhere four seconds.
+  for(const [system,guest,period] of [['windows',undefined,60000],['windows','Ubuntu',4000],['macos',undefined,4000],['linux',undefined,4000]]){
+    platform=system;wsl=guest;const clocks=[];
+    new Agents().init({},{...cx,timer:{every:ms=>{clocks.push(ms)},after(){}}});
+    assert.deepEqual(clocks.filter(ms=>ms===4000||ms===60000),[60000,period],system+' '+guest);
+  }
+  platform=undefined;wsl=undefined;
+  // Helpers may outlast their session's turn: while any is known the looks go on, and stop once none is.
+  state.t1='done';calls.length=0;v.lookInside(sched);await settle();assert.equal(calls.length,1);
+  reply=answer({});v.lookInside(sched);await settle();
+  assert.equal(v.inner.size,0);assert.equal(notes,2);
+  v.lookInside(sched);await settle();
+  assert.equal(calls.length,2,'a quiet list is not looked at again right away');
+  // A look that fails shows no helpers, so that no row goes on spinning unconfirmed.
+  state.t1='working';reply=answer(found);v.lookInside(sched);await settle();assert.equal(v.inner.size,1);
+  fail='no python';v.lookInside(sched);await settle();assert.equal(v.inner.size,0,'a failed look');
+  fail=false;v.lookInside(sched);await settle();assert.equal(v.inner.size,1);
+  reply={code:1,stdout:''};v.lookInside(sched);await settle();assert.equal(v.inner.size,0,'a script that exits with an error');
+  reply=answer(found);v.lookInside(sched);await settle();assert.equal(v.inner.size,1);
+  reply={code:0,stdout:'not json'};v.lookInside(sched);await settle();assert.equal(v.inner.size,0,'an answer that cannot be read');
+  // A look that never returns blocks the next ones for a while only, and changes nothing if it returns late.
+  {
+    let now=Date.now(),release;const stuck=new Promise(r=>release=r);
+    api.Date={now:()=>now};
+    const usual=api.exec,before=calls.length;
+    api.exec=async (cmd,args,options)=>{calls.push([cmd,args,options]);return calls.length===before+1?stuck:answer({})};
+    const u=new Agents();u.init({},cx);
+    u.lookInside(sched);const hung=jobs.shift();
+    await new Promise(r=>setImmediate(r));
+    now+=14000;u.lookInside(sched);assert.equal(jobs.length,0,'a second look waits');
+    now+=2000;u.lookInside(sched);await settle();
+    assert.equal(calls.length,before+2);
+    release(answer(found));await hung;
+    assert.equal(u.inner.size,0,'the abandoned look does not overwrite the newer answer');
+    delete api.Date;api.exec=usual;
+  }
+  const count=calls.length;checkingNow=true;v.lookInside(sched);await settle();
+  assert.equal(calls.length,count,'herdr-app check starts no helper');checkingNow=false;
+  // A session that starts a helper and ends its turn at once: the look at that change of state is the one
+  // that finds it, though nothing is at work any more. And a quiet list is still looked at once a minute,
+  // which makes up for a look that failed or missed a helper.
+  {
+    let now=Date.now();api.Date={now:()=>now};
+    state.t1='done';reply=answer({});
+    const q=new Agents();q.init({},cx);calls.length=0;
+    q.lookInside(sched);await settle();
+    assert.equal(calls.length,1,'the first look is not held back');
+    now+=30000;q.lookInside(sched);await settle();
+    assert.equal(calls.length,1,'a quiet list is not looked at every tick');
+    reply=answer(found);q.lookInside(sched,true);await settle();
+    assert.equal(calls.length,2,'a change of state looks at once');assert.equal(q.inner.size,1);
+    fail='ps timed out';now+=4000;q.lookInside(sched);await settle();
+    assert.equal(q.inner.size,0);assert.equal(calls.length,3);
+    fail=false;now+=4000;q.lookInside(sched);await settle();
+    assert.equal(calls.length,3,'after a failed look the list is quiet again');
+    now+=57000;q.lookInside(sched);await settle();
+    assert.equal(q.inner.size,1,'the helper is found again within a minute of the failed look');
+    // A change of state during a look is not lost: one more look follows it.
+    let release;const held=new Promise(r=>release=r);const usual=api.exec;calls.length=0;
+    api.exec=async (cmd,args,options)=>{calls.push([cmd,args,options]);return calls.length===1?held:answer({})};
+    now+=4000;q.lookInside(sched);q.lookInside(sched,true);
+    assert.equal(calls.length,1);
+    release(answer(found));await settle();
+    assert.equal(calls.length,2,'the look asked for meanwhile runs afterwards');assert.equal(q.inner.size,0);
+    api.exec=usual;
+    // With no session to ask about and no helper known, nothing is started.
+    const none=api.agents;api.agents=()=>[];calls.length=0;now+=120000;
+    q.lookInside(sched);q.lookInside(sched,true);await settle();
+    assert.equal(calls.length,0);api.agents=none;
+    delete api.Date;state.t1='working';
+  }
+  // Why a look failed is said once for each cause: a look that keeps failing looks like no helpers at all.
+  {
+    said.length=0;const w=new Agents();w.init({},cx);
+    fail='cannot run python3: not found';w.lookInside(sched);await settle();w.lookInside(sched);await settle();
+    assert.equal(said.length,1);assert.match(said[0],/cannot run python3: not found/);
+    fail=false;reply={code:1,stdout:'',stderr:'Traceback (most recent call last):\n  File "x.py"\nsubprocess.TimeoutExpired: ps timed out after 2 seconds\n'};
+    w.lookInside(sched);await settle();w.lookInside(sched);await settle();
+    assert.equal(said.length,2);assert.match(said[1],/exit 1.*TimeoutExpired: ps timed out/);
+    reply={code:0,stdout:'not json'};w.lookInside(sched);await settle();
+    assert.equal(said.length,3);
+    // Causes that take turns are not said over and over.
+    reply=answer({});w.lookInside(sched);await settle();
+    fail='cannot run python3: not found';w.lookInside(sched);await settle();
+    fail=false;reply={code:0,stdout:'not json'};w.lookInside(sched);await settle();
+    assert.equal(said.length,3,'each cause is said once');reply=answer({});
+  }
+  // On the minute clock of Windows outside WSL every tick looks: holding one back would leave two minutes between looks.
+  {
+    let now=Date.now();api.Date={now:()=>now};
+    platform='windows';state.t1='done';reply=answer({});
+    const m=new Agents();m.init({},cx);calls.length=0;
+    m.lookInside(sched,true);await settle();now+=54000;m.lookInside(sched);await settle();
+    assert.equal(calls.length,2,'a tick of the minute clock is not held back');
+    platform=undefined;delete api.Date;state.t1='working';
+  }
+  // A session that waits for the person starts no helper: alone it leaves the list quiet.
+  {
+    let now=Date.now();api.Date={now:()=>now};
+    state.t1='blocked';reply=answer({});
+    const b=new Agents();b.init({},cx);calls.length=0;
+    b.lookInside(sched);await settle();now+=4000;b.lookInside(sched);await settle();
+    assert.equal(calls.length,1,'a waiting session alone is not looked into every tick');
+    delete api.Date;state.t1='working';
+  }
+
+  // One tree: helper terminals first, then the helpers inside, each kind under the session that runs it.
+  const all=[{address:'t1',state:'live'},{address:'t8',parent:'t1',state:'live',status:'done'},
+    {address:'t9',parent:'t8',state:'live',status:'working'},{address:'t7',parent:'t1',state:'finished'}];
+  v.inner=new Map([['t1',found.t1],['t8',[{id:'k',name:'Kepler · explore',note:'/root/scope',app:'codex'}]]]);
+  const subs=v.tree(all,'t1');
+  assert.deepEqual(plain(subs.map(s=>[s.t.address,s.lines.join('')])),[['t8','├'],['t9','│├'],['t8#k','│└'],['t1#agent-a','├'],['t1#agent-b','└']]);
+  assert.deepEqual(plain(subs[3].t),{address:'t1#agent-a',parent:'t1',state:'live',status:'working',name:'Find the bug',note:'Explore',inside:true,program:{key:'claude'}});
+  assert.deepEqual(plain(subs.map(s=>s.t.program?.key)),[null,null,'codex','claude','claude']);
+  assert.deepEqual(plain(v.tree(all,'t9')),[]);
+  // A finished session with a helper still at work inside it belongs with what is running.
+  for(const [own,place] of [['done','working'],['idle','working'],['working','working'],['blocked','blocked']])
+    assert.equal(familyRank(RANK[own],v.tree([{address:'t1',state:'live'}],'t1').map(s=>kidStatus(s.t,new Map()))),RANK[place]);
+  // A program without a mark of its own takes the mark of the session it runs in.
+  v.inner=new Map([['t1',[{id:'c',name:'fix-parser',note:'',app:'codebuddy'}]]]);
+  assert.deepEqual(plain(v.tree([{address:'t1',state:'live',program:{name:'Other',icon:'icons/x.svg'}}],'t1')[0].t.program),{name:'Other',icon:'icons/x.svg'});
+
+  // Its row leads to the session that runs it; a helper terminal's row still goes to that terminal or its preview.
+  const marks={},ids=[];
+  const el=()=>{let id;const view=new Proxy(function(){},{get:(_,k)=>(...a)=>{
+    if(k==='id'){id=a[0];ids.push(id)}
+    if(k==='tooltip')marks[id+':tip']=a[0];
+    if(k==='on_click')marks[id+':click']=a[0];
+    if(k==='when'&&a[0])a[1](view);
+    return view}});return view};
+  const theme=new Proxy({},{get:()=>'#000000'});
+  const {act,begin}=require(require('node:path').resolve(root)+'/mods/perch-agents/act.js');
+  Object.assign(api,{act,begin,div:el,h_flex:el,v_flex:el,svg:el,image:el,run:(name,a)=>ran.push([name,a]),theme:()=>theme,
+    layout:()=>({id:'root',children:[{id:'sidebar',size:{px:268}}]}),shared:()=>undefined,setShared(){},focused:()=>({agent:null}),
+    panes:()=>[],spaces:()=>[],setAgentOrder(){},home:()=>'/home/u'});
+  v.listed=new Map([['t8','done']]);
+  v.subRow(theme,subs[3],null,true,null);
+  assert.equal(marks['sub-t1#agent-a:tip'],'Find the bug\nExplore');
+  marks['sub-t1#agent-a:click']();
+  v.subRow(theme,subs[2],null,true,null);marks['sub-t8#k:click']();
+  v.subRow(theme,subs[0],null,true,null);marks['sub-t8:click']();
+  v.listed=new Map();v.subRow(theme,subs[0],null,true,null);marks['sub-t8:click']();
+  assert.deepEqual(plain(ran.splice(0)),[['pane.focus',{terminal:'t1'}],['pane.focus',{terminal:'t8'}],['pane.focus',{terminal:'t8'}],['terminal.peek',{terminal:'t8'}]]);
+
+  // The whole list, drawn: the session sits under Working with its helper below it, and under Done once the helper is gone.
+  api.agents=()=>[{address:'t1',pane:'p1',space:'s',space_name:'demo',tab:'tab',status:'done',since:5,seq:1,program:{name:'claude'},title:'x'}];
+  api.terminals=()=>[{address:'t1',state:'live',pid:11,foreground:{pid:12},created_ms:3000,report:{app:'claude-code'}}];
+  const rows=()=>ids.filter(id=>/^(?:sec-|ag-t|sub-|fold-)/.test(id));
+  const r=new Agents();r.init({},cx);
+  r.inner=new Map([['t1',[found.t1[0]]]]);
+  reply=answer({t1:[found.t1[0]]});calls.length=0;ids.length=0;
+  r.render(sched);
+  assert.deepEqual(rows(),['sec-1','fold-t1','ag-t1','sub-t1#agent-a']);
+  assert.equal(inside().length,1,'a change of state looks inside at once');
+  await settle();
+  ids.length=0;r.render(sched);
+  assert.equal(inside().length,1,'drawing again asks nothing');
+  r.inner=new Map();ids.length=0;r.render(sched);
+  assert.deepEqual(rows(),['sec-3','ag-t1']);
+  // The look at a change of state is asked for by the drawing itself, also when nothing is at work and a
+  // look has only just been taken: that is the look that finds a helper started as its session's turn ended.
+  const fresh=new Agents();fresh.init({},cx);fresh.insideAt=Date.now();calls.length=0;
+  fresh.render(sched);
+  assert.equal(inside().length,1,'drawing after a change of state looks inside');
+  await settle();
+  for(const name of Object.keys(api))if(!(name in prior))delete api[name];
+  Object.assign(api,prior);
+  console.log('helpers inside: one look, a look at every change of state, quiet lists once a minute, failed look clears and is said once, Windows and WSL launchers, one tree, click to the session, family placement OK');
+});
 const {projectCommands,projectHere}=vm.runInNewContext(read("perch/launch")+'\n;({projectCommands,projectHere})',{...shell,spaces:()=>[{id:"s",active:true,machine:"remote"}],focused:()=>({cwd:"/tmp/sample"})});
 assert.equal(projectHere(),null);
 for(const [platform,wsl,cwd,ok] of [

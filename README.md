@@ -39,6 +39,8 @@ The installer checks five modules in a temporary profile and refuses to overwrit
 
 **Needs input** moves waiting sessions to the top. Read the question in the sidebar, then select the session to answer in its own pane. A helper that needs attention brings its parent forward. Each session has a companion you can follow across tabs and workspaces.
 
+**Sub-agents** that Claude Code or Codex runs inside its own process have no terminal of their own, so Perch lists each one at work under its session, with its name or what it was asked to do. A session that has stopped stays under Working while one of them is still running. Rest the pointer on a row for the rest of its description and click it to open the session's pane. The row goes when the sub-agent finishes. Start Codex with `--no-daemon` for this: without it the threads live in a background daemon and the pane shows none. A CodeBuddy session that reports its state to Herdr gets the same rows. [What is read and when](RECIPE.md#layout-and-controls)
+
 **Interrupted** comes next. A session whose last turn ended on an API error, such as a usage limit, a dropped connection or an expired login, shows the error under its row instead of looking finished. Click it to open that pane. Perch never retries and never types for you.
 
 When a session stops, the numbers beside its title say what it left behind: an orange dot with the uncommitted entries, and **↑** with the commits not pushed yet. They cover the repositories the session wrote to, changed through Git or ran a possibly changing command in, plus the pane's own folder, so a workspace folder holding several repositories is covered too. Rest the pointer on the numbers for a card listing each repository. A **?** beside them means part of the answer is missing, and the card says what. Nothing shows once everything is committed and pushed.
@@ -75,7 +77,7 @@ The interface mixes English labels and Chinese details. These screenshots come f
 
 ## Local data
 
-Perch runs locally and sends no telemetry to the author. For CodeBuddy CLI, [Resources](RECIPE.md#resources) reads the local session registry and a matching log only while this view is open. It uses Herdr state, reads waiting panes for questions, and inspects local CLI history, process information, build reports and Git changes. It saves display choices, companion assignments and local tasks. Connected hosts, CLIs, project commands and links you open may use the network.
+Perch runs locally and sends no telemetry to the author. For CodeBuddy CLI, [Resources](RECIPE.md#resources) reads the local session registry and a matching log only while this view is open. It uses Herdr state, reads waiting panes for questions, and inspects local CLI history, the sub-agent records of live sessions, process information, build reports and Git changes. It saves display choices, companion assignments and local tasks. Connected hosts, CLIs, project commands and links you open may use the network.
 
 **Deleting a session is permanent.** Close the CLI first, especially on Windows where an idle Codex session may look closed. Confirming deletion twice can also remove Codex subagent records and generated images. A shared history write can race with the deletion. [Check the exact scope, sequence and recovery limits](RECIPE.md#session-deletion) before using it.
 
