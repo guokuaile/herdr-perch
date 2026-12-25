@@ -39,6 +39,10 @@ The installer checks five modules in a temporary profile and refuses to overwrit
 
 **Needs input** moves waiting sessions to the top. Read the question in the sidebar, then select the session to answer in its own pane. A helper that needs attention brings its parent forward. Each session has a companion you can follow across tabs and workspaces.
 
+**Interrupted** comes next. A session whose last turn ended on an API error, such as a usage limit, a dropped connection or an expired login, shows the error under its row instead of looking finished. Click it to open that pane. Perch never retries and never types for you.
+
+When a session stops, the numbers beside its title say what it left behind: an orange dot with the uncommitted entries, and **↑** with the commits not pushed yet. They cover the repositories the session wrote to, changed through Git or ran a possibly changing command in, plus the pane's own folder, so a workspace folder holding several repositories is covered too. Rest the pointer on the numbers for a card listing each repository. A **?** beside them means part of the answer is missing, and the card says what. Nothing shows once everything is committed and pushed.
+
 ![Five companions in Lantern Walk. A speech bubble identifies the session waiting for input.](images/activity.png)
 
 Open **Activity** to see the whole team. Select a companion and press **Enter** to return to its pane. Click the ground or use the arrow keys to move. [Collection](images/collection.png) lets you preview nine moves per companion and double-click to swap. Perch includes **12 original companions and five scenes**.

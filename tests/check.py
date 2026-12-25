@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory() as tmp:
         script = home / 'mods' / 'perch' / name
         if script.read_bytes() != (root / 'mods' / 'perch' / name).read_bytes():
             raise AssertionError(name)
-    for name in ('monitor.js', 'monitor.py', 'monitor_reports.py', 'monitor_writes.py'):
+    for name in ('monitor.js', 'monitor.py', 'monitor_reports.py', 'monitor_writes.py', 'session_state.py'):
         relative = Path('mods') / 'perch-tabs' / name
         if (home / relative).read_bytes() != (root / relative).read_bytes():
             raise AssertionError(name)
@@ -62,3 +62,4 @@ for suite in [tests / 'verify.mjs', *sorted(tests.glob('test-*.cjs')), *sorted(t
 subprocess.run([sys.executable, '-B', '-Es', '-X', 'utf8', 'tests/test-history.py', str(root)], check=True)
 subprocess.run([sys.executable, '-B', '-Es', '-X', 'utf8', 'tests/test-erase.py', str(root)], check=True)
 subprocess.run([sys.executable, '-IBS', '-X', 'utf8', 'tests/test-monitor.py', str(root)], check=True)
+subprocess.run([sys.executable, '-B', '-Es', '-X', 'utf8', 'tests/test-session-state.py', str(root)], check=True)

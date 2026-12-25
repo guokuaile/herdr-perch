@@ -2,8 +2,8 @@
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { checking, hc, agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { v_flex, h_flex, HoverCard } from "gpui-base";
+import { appHome, checking, exec, hc, home, agents, terminals, panes, focused, spaces, run, theme, settings, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { act, begin } from "./act.js";
 
 function find(node, id) {
@@ -69,6 +69,17 @@ const SORTS = [
 const sortOf = () => SORTS.find((s) => s.id === shared("perch.agents.sort")) ?? SORTS[0];
 const SECTION = { 4: "Needs input", 3: "Done", 2: "Idle", 1: "Working" };
 const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "idle", 1: "working" };
+// A turn that died on an API error (a usage limit, a dropped connection) is not done:
+// it sits under what needs input and above what finished.
+const CUT = 3.5;
+SECTION[CUT] = "Interrupted";
+SECTION_STATUS[CUT] = "interrupted";
+// The terminal's own font, for names and numbers.
+const MONO = () => settings().font_family || "JetBrains Mono";
+// Herdr isolates mods: the same tests as the monitor's.
+const provider = (s) => /claude/i.test(s) ? "claude" : /codex/i.test(s) ? "codex" :
+  /^(?:codebuddy(?:[ -]code)?|cbc)(?:\.exe)?$/i.test(s) ? "codebuddy" : "";
+const localTerminal = (id) => typeof id === "string" && /^t[0-9A-Za-z]+$/.test(id);
 // Where a family sits. A helper still working or needing input places its parent, unless the
 // parent needs input itself: a parent's done isn't the end of the turn while a helper works.
 // A helper's done is its own row's news and moves nothing.
@@ -147,9 +158,122 @@ export default class Agents extends View {
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
     if (!checking()) this.refresh = cx.timer.every(30000, (cx) => cx.notify());
+    // Per session: the repositories it changed and how they stand, and an API error that ended its last turn.
+    this.extra = new Map();
+    this.polled = "";
+    // Someone else may commit or push in between: look again while the window shows.
+    if (!checking()) this.stateClock = cx.timer.every(60000, (cx) => { if (window()?.visible) this.poll(cx); });
   }
 
-  close() { this.refresh?.cancel(); this.stageClock?.cancel(); }
+  close() { this.refresh?.cancel(); this.stageClock?.cancel(); this.stateClock?.cancel(); }
+
+  // One look at every local session, one at a time; a change during a look earns another.
+  // Read-only: the script reads session logs and asks git for status.
+  poll(cx) {
+    if (checking()) return;
+    // A look that never returns must not block every later one: after a minute the next may start.
+    if (this.polling && Date.now() - this.looked < 60000) { this.again = true; return; }
+    const live = new Map(terminals().filter((k) => k.state === "live" && localTerminal(k.address)).map((k) => [k.address, k]));
+    const list = agents().filter((a) => live.has(a.address));
+    if (!list.length) return;
+    this.polling = true;
+    this.looked = Date.now();
+    this.again = false;
+    const look = this.looks = (this.looks ?? 0) + 1;
+    cx.spawn(async (cx) => {
+      try {
+        const sessions = [], unseen = [];
+        for (const a of list) {
+          let k = live.get(a.address);
+          if (!k.pid || !k.foreground?.pid) {
+            const got = await hc(["get", "--json", a.address]);
+            const info = got.code === 0 ? JSON.parse(got.stdout) : null;
+            // No answer about a terminal does not say it is gone: what was known about it stays.
+            if (!info) unseen.push(a.address);
+            if (info?.address !== a.address || info.state !== "live") continue;
+            k = info;
+          }
+          sessions.push({ address: a.address, pid: k.pid, front: k.foreground?.pid, since: (k.created_ms || 0) / 1000,
+            cwd: k.foreground?.cwd || k.cwd || "", provider: provider(k.report?.app || a.app || k.program?.name || "") });
+        }
+        // The same launcher as the monitor's: python3, or the Windows launcher, or inside WSL.
+        const win = window()?.platform === "windows", guest = win && settings().wsl;
+        let dir = appHome();
+        if (guest) {
+          const r = await exec("wslpath", ["-u", dir], { on: null, timeout: 4000 });
+          if (r.code !== 0 || !r.stdout.startsWith("/")) throw new Error("WSL path");
+          dir = r.stdout.trimEnd();
+        }
+        const args = ["-IBS", "-X", "utf8", dir + "/mods/perch-tabs/session_state.py",
+          JSON.stringify({ sessions, cache: dir + "/data/perch-agents/touched-v1.json" })];
+        const options = { on: null, timeout: 20000 };
+        let out;
+        if (!win || guest) out = await exec("python3", args, options);
+        else {
+          try { out = await exec("py", ["-3", ...args], options); }
+          catch (e) {
+            if (!String(e).includes("cannot run py:")) throw e;
+            out = await exec("python", args, options);
+          }
+        }
+        if (out.code === 0 && look === this.looks) {
+          const found = JSON.parse(out.stdout).sessions, last = this.extra;
+          this.extra = new Map(list.flatMap((a) => found[a.address] ? [[a.address, { ...found[a.address], stamp: a.since }]]
+            : unseen.includes(a.address) && last.has(a.address) ? [[a.address, last.get(a.address)]] : []));
+        }
+      } catch {
+        // A failed look says nothing new: keep what the last one found.
+      }
+      // An abandoned look that returns after all changes nothing.
+      if (look !== this.looks) return;
+      this.polling = false;
+      cx.notify();
+      if (this.again) this.poll(cx);
+    });
+  }
+
+  // The error belongs to the turn it was read in: any later state change outdates it until the next look.
+  cutOf(a) {
+    const info = this.extra.get(a.address);
+    return info?.cut && info.stamp === a.since && a.status !== "working" && a.status !== "blocked" ? info.cut : null;
+  }
+
+  // Which repositories a stopped session left unfinished: a title, then one line each, name left and
+  // state right, as in the design preview. The folder is on each line's tooltip.
+  deliveryCard(t, title, repos, partial) {
+    const base = home();
+    const place = (path) => typeof path !== "string" ? "" : base && path.startsWith(base + "/") ? "~" + path.slice(base.length) : path;
+    const state = (text, color) => div().flex_none().text_size(12.5).text_color(color).child(text);
+    const standing = (r) => {
+      if (r.dirty == null) return [state("not checked", t.dim)];
+      const parts = [];
+      if (r.dirty) parts.push(state("● " + r.dirty + " uncommitted", t.blocked));
+      if (r.ahead) parts.push(state("↑ " + r.ahead + " unpushed", t.accent));
+      return parts.length ? parts : [state(r.ahead === null ? "no upstream" : "✓ pushed", t.dim)];
+    };
+    const card = v_flex().id("delivery-card").min_w(300).pt(11).px(13).pb(12).rounded(10).border(1).border_color(t.dim + "30")
+      .bg(t.surface).shadow_lg().text_color(t.foreground)
+      .child(div().mb(8).whitespace_nowrap().text_size(11.5).font_medium().text_color(t.muted).child("Delivery · " + title))
+      .children(repos.map((r, i) => h_flex().id("delivery-repo-" + i).h(23).items_center().gap(14).whitespace_nowrap()
+        .when(Boolean(place(r.path)), (el) => el.tooltip(place(r.path)))
+        .child(div().flex_1().font_family(MONO()).text_size(12).child(r.name))
+        .children(standing(r))))
+      .when(partial, (el) => el.child(div().mt(6).whitespace_nowrap().text_size(11).text_color(t.dim)
+        .child("Not everything could be read: other repositories may be missing")));
+    // The card sits right of the sidebar. The clear strip before it keeps the pointer inside on the way over.
+    return div().pl(24).child(card);
+  }
+
+  // What stopped it, under its row like a waiting session's question. A click goes there; nothing is sent.
+  cutRow(t, a, cut) {
+    const text = cut.text || "API error";
+    return div().id("cut-" + a.address).ml(28).mr(9).mb(5).px(7).py(4).flex_none().min_w(0)
+      .rounded(5).bg(t.ansi1 + "15").text_color(t.ansi1).text_size(12).cursor_pointer()
+      .hover((x) => x.bg(t.ansi1 + "2b")).tooltip(text).accessibility_label(text)
+      .on_click(() => run("pane.focus", { pane: a.pane }))
+      .child(div().truncate().child(text));
+  }
+
 
   // A viewed result can become idle without a new timestamp. Keep its Done grouping.
   track(list, now) {
@@ -196,6 +320,7 @@ export default class Agents extends View {
   }
 
   rank(a) {
+    if (this.cutOf(a)) return CUT;
     return this.changed[a.address]?.finished ? RANK.done : RANK[a.status] ?? 0;
   }
 
@@ -333,6 +458,8 @@ export default class Agents extends View {
     const shown = focused()?.agent;
     const now = Date.now();
     this.track(list, now);
+    const mark = list.map((a) => [a.address, a.status, a.since].join(":")).join("|");
+    if (mark !== this.polled) { this.polled = mark; this.poll(cx); }
     const pending = list.filter(a => a.status === "blocked");
     const helpers = all.filter(k => k.parent && k.state === "live" && !this.listed.has(k.address) && kidStatus(k, this.listed) === "blocked");
     this.readAsks(collapsed ? [] : [...pending,...helpers], cx);
@@ -356,6 +483,8 @@ export default class Agents extends View {
       const r = row(a, i, subs);
       const entries = [r];
       if (!collapsed && a.status === "blocked") entries.push(this.askRow(t, a.address));
+      const cut = this.cutOf(a);
+      if (!collapsed && cut) entries.push(this.cutRow(t, a, cut));
       for (const sub of subs) {
         const status = kidStatus(sub.t, this.listed);
         const blocked = status === "blocked";
@@ -415,10 +544,29 @@ export default class Agents extends View {
     }
 
     const row = (a, i, subs = []) => {
-      const pic = portrait(roles, a, collapsed ? 21 : 28, t, this.stage);
+      // An interrupted turn plays Fail, as a helper's error does.
+      const pic = portrait(roles, this.cutOf(a) ? { ...a, status: "error" } : a, collapsed ? 21 : 28, t, this.stage);
       const more = detail.get(a.address);
       const directory = directories.get(a.address) || folders.get(a.space);
+      // What it left to commit or push, once it stops: the numbers move while it works.
+      const left = a.status === "working" ? null : this.extra.get(a.address);
+      const repos = left?.repos ?? [];
+      const dirty = repos.reduce((n, r) => n + (r.dirty || 0), 0), ahead = repos.reduce((n, r) => n + (r.ahead || 0), 0);
+      // A question mark says the answer is not whole: git gave none for a repository, or the session's own
+      // record could not be followed. Single commands that could not be read only qualify numbers that are shown.
+      const unchecked = repos.some((r) => r.dirty == null);
+      const unsure = unchecked || Boolean(left?.partial) || Boolean(left?.gaps && (dirty || ahead));
       const tip = [...new Set([a.space_name, directory, a.pane_name, more, a.title, a.program?.name].filter(Boolean))].join("\n");
+      // The numbers are a hover target: resting on them opens the card beside the row, without taking the keyboard.
+      const chips = dirty || ahead || unsure ? HoverCard.new("delivery-" + a.address).anchor("left_center").open_delay(250).close_delay(200)
+        .trigger(h_flex().id("chips-" + a.address).flex_none().items_center().gap(7).h(18).px(4).mx(-4).rounded(5)
+          .font_family(MONO()).text_size(11.5).font_medium()
+          .hover((s) => s.bg(t.hover))
+          .when(dirty > 0, (el) => el.child(h_flex().items_center().gap(3).text_color(t.blocked)
+            .child(div().size(6).rounded(3).bg(t.blocked)).child(String(dirty))))
+          .when(ahead > 0, (el) => el.child(div().text_color(t.accent).child("↑" + ahead)))
+          .when(unsure, (el) => el.child(div().text_color(t.dim).child("?"))))
+        .content(this.deliveryCard(t, a.space_name || label(a), repos, Boolean(left?.partial || left?.gaps))) : null;
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
       if (collapsed) {
@@ -468,20 +616,24 @@ export default class Agents extends View {
       const summary = h_flex().items_center().min_w(0).gap(5)
         .child(div().flex_1().min_w(0).truncate().text_size(stacked ? 11 : 12.5)
           .text_color(stacked ? t.dim : idle ? t.muted : t.foreground)
+          .when(Boolean(chips), (el) => el.tooltip(tip))
           .child(name + (!stacked && full && more && more !== name ? " · "+more : "")))
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
+        .when(!stacked && Boolean(chips), el => el.child(chips))
         .when(Boolean(brand), el => el.child(brand))
         .when(this.hovered === a.address, el => el.child(pin))
         .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
         .child(this.status(t, a, true));
       caption.child(summary);
-      if (stacked) caption.child(div().min_w(0).truncate().text_size(12.5)
-        .text_color(idle ? t.muted : t.foreground).child(more));
+      if (stacked) caption.child(h_flex().items_center().min_w(0).gap(6)
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(idle ? t.muted : t.foreground)
+          .when(Boolean(chips), (el) => el.tooltip(tip)).child(more))
+        .when(Boolean(chips), el => el.child(chips)));
       return h_flex()
         .id(`ag-${a.address}`)
         .px(7)
-        .tooltip(tip)
+        .when(!chips, (el) => el.tooltip(tip))
         .h(stacked ? 45 : 34)
         .flex_none()
         .rounded(8)
@@ -510,7 +662,7 @@ export default class Agents extends View {
     const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
     for (const a of rest) {
       const r = rankOf(a) || RANK.idle;
-      const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
+      const id = byPriority ? `sec-${r === CUT ? "cut" : r}` : `sp-${a.space}`;
       if (groups.at(-1)?.id === id) groups.at(-1).members.push(a);
       else groups.push({ id, label: byPriority ? SECTION[r] : a.space_name || "", status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
     }
@@ -536,7 +688,7 @@ export default class Agents extends View {
           cx.notify();
         })
         .tooltip(g.label)
-        .child(div().truncate().text_color(t[g.status] ?? t.dim).child(g.label))
+        .child(div().truncate().text_color(g.status === "interrupted" ? t.ansi1 : t[g.status] ?? t.dim).child(g.label))
         .when(byPriority || !open, (el) => el.child(div().text_color(t.dim).child(String(g.members.length))))
         .child(div().flex_1())
         .when(!open, (el) => el

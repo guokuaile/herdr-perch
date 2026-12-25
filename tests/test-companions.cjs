@@ -54,7 +54,7 @@ const host={...model,act,begin,Launcher:class{},View:class{},div:element,h_flex:
 let jumped;
 const hero=vm.runInNewContext(mod('perch')+'\ncompanion',{...host,jump:a=>{jumped=a.address}});
 const {portrait,icon,SECTION}=vm.runInNewContext(mod('perch-agents')+'\n;({portrait,icon,SECTION})',{...host});
-assert.deepEqual(Array.from(Object.values(SECTION)),['Working','Idle','Done','Needs input']);
+assert.deepEqual(Array.from(Object.values(SECTION)),['Working','Idle','Done','Needs input','Interrupted']);
 function draw(){pics.length=0;handlers.clear();stage=fresh();hero(undefined,stage)}
 function slug(a){return new Map(saved).get(model.identity(a))}
 function check(a,pose){
