@@ -328,7 +328,8 @@ class UncertainTests(Base):
     def test_reading_stops_when_its_time_or_its_room_is_used_up(self):
         a, b, c = self.repo('alpha'), self.repo('beta'), self.repo('gamma')
         self.claude(101, [use('Edit', file_path=str(folder/'a.txt')) for folder in (a, b)], c)
-        with patch.object(state, 'READ', 0):
+        # A time already past: a clock that ticks coarsely, as on Windows, can stand still for a whole short read.
+        with patch.object(state, 'READ', -1):
             got = self.run_state(101, 'claude', c)['t1']
         self.assertEqual(([r['name'] for r in got['repos']], got['gaps']), (['gamma'], True), "the pane's own folder is still answered for")
         lines = [json.dumps(dict(use('Edit', file_path=str(folder/'a.txt')), cwd=str(c))).encode() for folder in (a, b, c)]
