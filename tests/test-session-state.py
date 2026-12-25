@@ -192,15 +192,23 @@ class DeliveryTests(Base):
             gaps = []
             self.assertEqual(state.mentioned([start, script(text)], 'codex', None, self.home, gaps), [], text)
             self.assertEqual(gaps, [True], text)
-        # What a script computes is stood in for by what it spells out: the strings that could be the command,
-        # and the folders it names.
-        for text, want in [
-                ('const all = ["git -C %s commit -am x", "ls"]; for (const cmd of all) await tools.exec_command({cmd});' % b.as_posix(), [b]),
-                ('for (const d of ["%s", "%s"]) await tools.exec_command({cmd:"git push", workdir: d});' % (b.as_posix(), c.as_posix()), [b, c]),
-                ('for (const d of ["%s", "%s"]) await tools.exec_command({cmd:"git status", workdir: d});' % (b.as_posix(), c.as_posix()), [])]:
+        # A command or a folder taken from a variable is not guessed, however plainly the script spells out its values.
+        for text in ('const all = ["git -C %s commit -am x", "ls"]; for (const cmd of all) await tools.exec_command({cmd});' % b.as_posix(),
+                     'for (const d of ["%s", "%s"]) await tools.exec_command({cmd:"git push", workdir: d});' % (b.as_posix(), c.as_posix()),
+                     'await tools.exec_command({cmd:"git push", workdir: path.join(root, name)}); text("no output");'):
             gaps = []
-            self.assertEqual(state.mentioned([start, script(text)], 'codex', None, self.home, gaps), want, text)
-            self.assertEqual(gaps, [], text)
+            self.assertEqual(state.mentioned([start, script(text)], 'codex', None, self.home, gaps), [], text)
+            self.assertEqual(gaps, [True], text)
+        # A key is a key only where the call lists its own values, and a value is not a key whatever it says.
+        gaps = []
+        text = 'await tools.exec_command({env:{cmd:"rm -rf %s"}, title:"cmd", cmd:"git add -A", workdir:"%s"});' % (c.as_posix(), b.as_posix())
+        self.assertEqual(state.mentioned([start, script(text)], 'codex', None, self.home, gaps), [b])
+        self.assertEqual(gaps, [])
+        # One pass over a script, whatever it holds.
+        began = time.monotonic()
+        for text in ('await tools.exec_command({cmd:"'+'\\"'*250000+'})', '"'+'cmd:"'*200000, 'await tools.exec_command({cmd:"x"});'*30000):
+            list(state.scripted(text))
+        self.assertLess(time.monotonic()-began, 5)
         gaps = []
         self.assertEqual(state.mentioned([start, script('await tools.exec_command({cmd:"cd X && make".replace("X", d)})')], 'codex', None, self.home, gaps), [])
         self.assertEqual(gaps, [True], 'a string that is built upon is not read as it stands')
@@ -316,6 +324,18 @@ class UncertainTests(Base):
         self.assertFalse(self.run_state(101, 'claude', b, str(cache))['t1']['partial'], 'a log seen whole from its start is complete')
         with patch.object(state.logs, 'TAIL_BYTES', 64):
             self.assertFalse(self.run_state(101, 'claude', b, str(cache))['t1']['partial'], 'and followed from its start, its tail is enough')
+
+    def test_reading_stops_when_its_time_or_its_room_is_used_up(self):
+        a, b, c = self.repo('alpha'), self.repo('beta'), self.repo('gamma')
+        self.claude(101, [use('Edit', file_path=str(folder/'a.txt')) for folder in (a, b)], c)
+        with patch.object(state, 'READ', 0):
+            got = self.run_state(101, 'claude', c)['t1']
+        self.assertEqual(([r['name'] for r in got['repos']], got['gaps']), (['gamma'], True), "the pane's own folder is still answered for")
+        lines = [json.dumps(dict(use('Edit', file_path=str(folder/'a.txt')), cwd=str(c))).encode() for folder in (a, b, c)]
+        with patch.object(state, 'NOTED', 2):
+            gaps = []
+            self.assertEqual(state.mentioned(lines, 'claude', None, self.home, gaps), [b, c], 'the latest are kept')
+            self.assertEqual(gaps, [True])
 
     def test_every_session_gets_its_latest_repository_asked_about_first(self):
         a, b, c, d = (self.repo(name, upstream=False) for name in ('alpha', 'beta', 'gamma', 'delta'))
@@ -534,6 +554,13 @@ class ShellLineTests(unittest.TestCase):
                      'cd /r/a && for a in '+'x'*16+'; do for b in '+'$a'*64+'; do for c in '+'$b'*64+'; do for d in '+'$c'*64+'; do touch $d; done; done; done; done',
                      'cd /r/a && '+'A=1 '*30000+'make'):
             list(state.changed_places(text, None, home, False, gaps))
+        # A line that keeps naming new places is cut off, and so is one still being read when the time is up.
+        spots = list(state.changed_places('cd /r/a && '+('for a in '+nums+'; do ')*3+'cd x && touch y; '+'done; '*3, None, home, False, gaps := []))
+        self.assertEqual((len(spots), gaps), (state.PLACES, [True]))
+        self.assertEqual(list(state.changed_places('cd /r/a && touch '+'x/'*3000+'y && make', None, home, False)), ['/r/a'], 'longer than any path')
+        self.assertEqual(list(state.changed_places('cd /r/a && make', None, home, False, gaps := [], None, time.monotonic()-1)), [])
+        self.assertEqual(gaps, [True])
+        list(state.changed_places('<<"'*300000, None, home, False))
         self.assertEqual(list(state.changed_places('for d in '+' '.join('/r/%d' % n for n in range(17))+'; do git -C $d push; done', None, home, False, gaps := [])), [])
         self.assertEqual(gaps, [True], 'too many values to follow each: nothing is guessed, and it counts as a gap')
         self.assertLess(time.monotonic()-began, 5)

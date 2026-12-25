@@ -32,14 +32,13 @@ HELPER_BYTES = 512*1024
 KEEP = 14*86400
 WRITERS = ('Write','Edit','MultiEdit','NotebookEdit')
 TOOLS = tuple(('"%s"'%name).encode() for name in WRITERS+('Bash',))
-QUOTED = r'''(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`)'''
-WORKDIR = re.compile(r'''["']?workdir["']?\s*:\s*'''+QUOTED, re.S)
-SCRIPT = re.compile(r'''["']?cmd["']?\s*:\s*'''+QUOTED, re.S)
 ESCAPE = re.compile(r'\\(u[0-9a-fA-F]{4}|.)', re.S)
+# shortcut: the first 20000 words and strings of a script are read. A longer script marks the answer incomplete.
+SCRIPT_TOKENS = 20000
 SHELLS = frozenset('sh bash zsh dash ksh fish pwsh powershell cmd'.split())
 SHELL_TOOLS = frozenset('shell shell_command exec_command exec unified_exec local_shell container.exec'.split())
 SHELL_FLAG = re.compile(r'-[a-z]*c|-command|/c', re.I)
-HEREDOC = re.compile(r'''(?<!<)<<(?!<)-?[ \t]*(?:(['"])(.+?)\1|\\?([\w.-]+))''')
+HEREDOC = re.compile(r'''(?<!<)<<(?!<)-?[ \t]*(?:(['"])([^'"\n]{1,64})\1|\\?([\w.-]+))''')
 # shortcut: only the first 64 KiB of a shell line is read as commands, here-documents aside. Raise it if a real command is ever longer.
 COMMANDS = 64*1024
 ASSIGNMENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*=')
@@ -50,6 +49,9 @@ DECLARES = frozenset('export local declare typeset readonly'.split())
 LOOP = 16
 WALK = 20000
 VALUE = 1024
+# shortcut: one line names at most 256 places, and one session at most 4096. Past that the answer is incomplete.
+PLACES = 256
+NOTED = 4096
 # shortcut: 6 seconds of reading logs in one look, for all sessions together. What is left unread marks its
 # session incomplete. Raise it if healthy sessions show "?" on a slow disk.
 READ = 6
@@ -303,17 +305,17 @@ def command(words):
     return plain[at:]
 
 
-def changed_places(text, here, home, windows=os.name == 'nt', gaps=None, meter=None):
+def changed_places(text, here, home, windows=os.name == 'nt', gaps=None, meter=None, until=None):
     """Folders and files a shell line may have changed: where it ran something that is neither navigation
     nor plain reading, what a file-changing program was pointed at, where output was redirected to, and
     where git altered a repository. A variable given a plain value earlier on the line is filled in, and
     a loop over plain values is gone through once for each. A line too long or too costly to read to its
-    end is counted in gaps."""
-    meter = [0, 0] if meter is None else meter  # how deep in scripts handed to shells, and the work done
+    end, or still being read when the time is up, is counted in gaps."""
+    meter = [0, 0, 0] if meter is None else meter  # how deep in scripts handed to shells, the work done, the places named
 
     def spend(work):
         meter[1] += work
-        if meter[1] > WALK:
+        if meter[1] > WALK or (until is not None and time.monotonic() > until):
             raise Overrun
     def place(target, base):
         if not target or '$' in target or '`' in target:
@@ -324,6 +326,8 @@ def changed_places(text, here, home, windows=os.name == 'nt', gaps=None, meter=N
             target = home.as_posix()+'/'+target[2:]
         elif windows and re.match(r'/[A-Za-z](?:/|$)', target):
             target = target[1].upper()+':/'+target[3:]  # Git Bash spells C:\ as /c/
+        if len(target) > 4*VALUE:
+            return None  # longer than any path
         if DRIVE.match(target):
             # A drive keeps its root: C:/.. is still C:/.
             return target[:2]+posixpath.normpath('/'+target[2:].replace('\\', '/').lstrip('/'))
@@ -396,7 +400,7 @@ def changed_places(text, here, home, windows=os.name == 'nt', gaps=None, meter=N
                 # A script handed to a shell is read as that shell would run it, from the same folder.
                 meter[0] += 1
                 try:
-                    yield from changed_places(script, here, home, windows, gaps, meter)
+                    yield from changed_places(script, here, home, windows, gaps, meter, until)
                 finally:
                     meter[0] -= 1
             elif here:
@@ -504,69 +508,88 @@ def changed_places(text, here, home, windows=os.name == 'nt', gaps=None, meter=N
         if gaps is not None:
             gaps.append(True)
     try:
-        yield from walk(steps(text, windows), here, {})
+        for spot in walk(steps(text, windows), here, {}):
+            meter[2] += 1
+            if meter[2] > PLACES:
+                raise Overrun
+            yield spot
     except Overrun:
         if gaps is not None:
             gaps.append(True)
 
 
-UNREAD = object()  # a value a script takes from somewhere else: a variable, a call
-BUILT = object()  # a string a script builds upon: joined, replaced in, or a template with ${ }
-STRING = re.compile(QUOTED, re.S)
-PATHLIKE = re.compile(r'(?:/|[A-Za-z]:[\\/])\S*')
+UNREAD = object()  # a value a script computes as it runs
 
 
-def literal(part, key, quoted):
-    """What a key holds in one call of a script: its text when it is one whole plain string, None when the
-    key is not there, UNREAD or BUILT otherwise."""
-    found = quoted.search(part)
-    if not found:
-        return UNREAD if re.search(r'''[{,]\s*["']?%s["']?\s*[:,}]''' % key, part) else None
-    whole = part[found.end():].lstrip()[:1] in (',', '}') and not (found.group(3) is not None and '${' in found.group(3))
-    return unescaped(found) if whole else BUILT
+def tokens(text):
+    """The strings, words and signs of a script in order: ('s', text, quote), ('w', word, '') or ('p', sign, '').
+    One pass, so that no script, whatever it holds, is gone over twice."""
+    found, i, n = [], 0, len(text)
+    while i < n and len(found) <= SCRIPT_TOKENS:
+        ch = text[i]
+        if ch in '"\'`':
+            j = i+1
+            while j < n and text[j] != ch:
+                j += 2 if text[j] == '\\' else 1
+            found.append(('s', text[i+1:j], ch))
+            i = j+1
+        elif ch.isalnum() or ch in '_$':
+            j = i+1
+            while j < n and (text[j].isalnum() or text[j] in '_$'):
+                j += 1
+            found.append(('w', text[i:j], ''))
+            i = j
+        else:
+            if not ch.isspace():
+                found.append(('p', ch, ''))
+            i += 1
+    return found
 
 
-def unescaped(found):
-    """The text of a string matched in a script, whichever quotes it had."""
-    text = next(part for part in found.groups() if part is not None)
+def unescaped(text):
+    """The text a string in a script stands for."""
     return ESCAPE.sub(lambda mark: chr(int(mark.group(1)[1:], 16)) if len(mark.group(1)) == 5
                       else dict(n='\n', t='\t', r='\r').get(mark.group(1), mark.group(1)), text)
 
 
 def scripted(src):
-    """(script, folder) for each shell command a script may have run. What the script computes as it runs
-    is stood in for by what it spells out: every folder it names, every string that could be the command.
-    A folder nothing stands in for is UNREAD, and (None, None) says the answer has a gap."""
-    unread, gap = [], False
-    for part in src.split('exec_command(')[1:]:
-        script, folder = literal(part, 'cmd', SCRIPT), literal(part, 'workdir', WORKDIR)
-        if isinstance(script, str) and (folder is None or isinstance(folder, str)):
-            yield script, folder
-            continue
-        gap = gap or script is BUILT or folder is BUILT
-        if script is not BUILT:  # the pieces of a built command say nothing sure
-            unread.append((script if isinstance(script, str) else None, folder if folder is None or isinstance(folder, str) else UNREAD))
-    if unread:
-        texts = [unescaped(found) for found in itertools.islice(STRING.finditer(src), 257)]
-        paths = [text for text in texts if PATHLIKE.fullmatch(text)]
-        anywhere = any(folder is UNREAD for _, folder in unread)
-        # shortcut: at most 8 folders and 64 strings stand in for what a script computes. Past that, a gap.
-        folders = (paths[:8] or [UNREAD]) if anywhere else list(dict.fromkeys(folder for _, folder in unread))[:8]
-        if all(script for script, _ in unread):
-            scripts = list(dict.fromkeys(script for script, _ in unread))
-        else:
-            scripts = [text for text in texts if text not in paths]
-        gap = gap or not scripts or len(scripts) > 64 or len(texts) > 256 or (anywhere and not 0 < len(paths) <= 8)
-        for folder in folders:
-            for script in scripts[:64]:
-                yield script, folder
-    if gap:
+    """(script, folder) for each call of the shell tool in a script. Only one whole plain string says what
+    ran or where. The script is None when the command is computed as the script runs, and the folder is
+    UNREAD when it is given but computed: nothing is put in their place."""
+    found, at = tokens(src), 0
+    if len(found) > SCRIPT_TOKENS:
         yield None, None
+    while at < len(found):
+        if found[at][:2] != ('w', 'exec_command') or found[at+1:at+2] != [('p', '(', '')]:
+            at += 1
+            continue
+        at += 2
+        held, depth = dict(cmd=None, workdir=None), 0
+        while at < len(found) and found[at][:2] != ('w', 'exec_command'):
+            kind, text, _ = found[at]
+            if kind == 'p' and text in '{[(':
+                depth += 1
+            elif kind == 'p' and text in '}])':
+                depth -= 1
+                if depth < 0:
+                    break  # the end of the call
+            elif depth == 1 and kind in 'sw' and text in held and found[at-1][:2] in (('p', '{'), ('p', ',')):
+                after = found[at+1][:2] if at+1 < len(found) else None
+                if after == ('p', ':'):
+                    value = found[at+2] if at+2 < len(found) else ('p', '', '')
+                    end = found[at+3][:2] if at+3 < len(found) else None
+                    whole = value[0] == 's' and end in (('p', ','), ('p', '}')) and not (value[2] == '`' and '${' in value[1])
+                    held[text] = unescaped(value[1]) if whole else UNREAD
+                    at += 2  # past the value, which is not a key whatever it says
+                elif after in (('p', ','), ('p', '}')):
+                    held[text] = UNREAD  # the short form: the value is a variable of that name
+            at += 1
+        yield held['cmd'] if isinstance(held['cmd'], str) else None, held['workdir']
 
 
 def shell_calls(p):
-    """(script, folder) for every shell command one Codex record holds. A script of None marks a gap, and a
-    folder of UNREAD is one that is given but cannot be read. The text is read, never run."""
+    """(script, folder) for every shell command one Codex record holds. A script of None is a command that
+    cannot be read here, and a folder of UNREAD one that is given but cannot be read. The text is read, never run."""
     src = p.get('input', p.get('arguments'))
     if p.get('type') == 'local_shell_call':
         args = p.get('action')
@@ -601,10 +624,13 @@ def mentioned(lines, provider, base, home, gaps=None, until=None):
             path = path.parent if parent else path
             seen.pop(path, None)
             seen[path] = True
+            if len(seen) > NOTED:
+                seen.pop(next(iter(seen)))
+                gaps.append(True)
 
     def shell(text, here):
         if isinstance(text, str):
-            for spot in changed_places(text, here.as_posix() if here else None, home, gaps=gaps):
+            for spot in changed_places(text, here.as_posix() if here else None, home, gaps=gaps, meter=meter, until=until):
                 note(spot)
 
     cwd = base
@@ -612,6 +638,7 @@ def mentioned(lines, provider, base, home, gaps=None, until=None):
         if until is not None and time.monotonic() > until:
             gaps.append(True)
             break
+        meter = [0, 0, 0]  # one budget for all that one record holds
         if len(line) > LINE:
             if any(mark in line for mark in (b'"tool_use"', b'tool_call', b'"function_call"', b'shell_call')):
                 gaps.append(True)
@@ -636,7 +663,7 @@ def mentioned(lines, provider, base, home, gaps=None, until=None):
                 # Only the shell tools: another tool's "command" is not a shell line.
                 if not call and (kind == 'local_shell_call' or p.get('name') in SHELL_TOOLS):
                     for script, folder in shell_calls(p):
-                        if script is None:
+                        if script is None or folder is UNREAD:
                             gaps.append(True)
                         # A folder that cannot be read is unknown: only what the command names in full counts.
                         shell(script, None if folder is UNREAD else logs.path_for(folder, cwd) or cwd)
@@ -869,13 +896,15 @@ def snapshot(request, home=None, table=None, app=None):
     known = remembered(store) if store else {}
     before = json.dumps(known, sort_keys=True)
     sessions, wanted = {}, {}
-    reading = time.monotonic()+READ
+    clock = time.monotonic()+READ
     for row in rows:
         folders, cut, key = [], None, None
         provider = row['provider']
         # Without its log only the pane's own folder is known: more may be unfinished elsewhere.
         partial = provider in ('claude', 'codex', 'codebuddy')
         gaps, late = [], False
+        # No session reads for more than a third of the time there is, so that one cannot use up the others' share.
+        reading = min(clock, time.monotonic()+READ/3)
         if row in live:
             try:
                 if provider in ('claude', 'codebuddy'):
@@ -905,10 +934,14 @@ def snapshot(request, home=None, table=None, app=None):
                             late = key not in known and path.stat().st_size > logs.TAIL_BYTES
             except (OSError, ValueError, RuntimeError, TypeError, AttributeError, OverflowError):
                 folders, cut, partial, late = [], None, True, False
-        if row['cwd']:
-            folders.append(row['cwd'])
         roots = [Path(text) for text in known.get(key, {}).get('roots', []) if isinstance(text, str)] if key else []
-        roots += [root for root in (repository(folder, home) for folder in folders) if root]
+        for folder in folders:
+            if time.monotonic() > reading:
+                partial = True  # the folders left were not looked up
+                break
+            roots.append(repository(folder, home))
+        # The pane's own folder always counts, and comes last, as the latest.
+        roots = [root for root in roots+[repository(row['cwd'], home) if row['cwd'] else None] if root]
         kept = []
         for root in reversed(roots):
             if root not in kept and tracked(root):
