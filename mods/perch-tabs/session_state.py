@@ -523,11 +523,29 @@ UNREAD = object()  # a value a script computes as it runs
 
 def tokens(text):
     """The strings, words and signs of a script in order: ('s', text, quote), ('w', word, '') or ('p', sign, '').
+    Comments and patterns between slashes are passed over, so that a quote inside one opens no string.
     One pass, so that no script, whatever it holds, is gone over twice."""
     found, i, n = [], 0, len(text)
     while i < n and len(found) <= SCRIPT_TOKENS:
         ch = text[i]
-        if ch in '"\'`':
+        if ch == '/' and text[i+1:i+2] == '/':
+            i = text.find('\n', i)
+            i = n if i < 0 else i
+        elif ch == '/' and text[i+1:i+2] == '*':
+            i = text.find('*/', i+2)
+            i = n if i < 0 else i+2
+        elif ch == '/' and (not found or (found[-1][0] == 'p' and found[-1][1] not in ')]') or found[-1][:2] == ('w', 'return')):
+            # Where a value is expected a slash opens a pattern, which ends at the next bare slash on its line.
+            j, group = i+1, False
+            while j < n and text[j] != '\n' and (group or text[j] != '/'):
+                group = text[j] == '[' or group and text[j] != ']'
+                j += 2 if text[j] == '\\' else 1
+            if j < n and text[j] == '/':
+                i = j+1
+            else:
+                found.append(('p', ch, ''))
+                i += 1
+        elif ch in '"\'`':
             j = i+1
             while j < n and text[j] != ch:
                 j += 2 if text[j] == '\\' else 1
@@ -557,8 +575,11 @@ def scripted(src):
     ran or where. The script is None when the command is computed as the script runs, and the folder is
     UNREAD when it is given but computed: nothing is put in their place."""
     found, at = tokens(src), 0
-    if len(found) > SCRIPT_TOKENS:
+    # A script too long to read whole, or one in which a call stays hidden, as behind a quote left open: a gap.
+    calls = sum(1 for at in range(len(found)-1) if found[at][:2] == ('w', 'exec_command') and found[at+1][:2] == ('p', '('))
+    if len(found) > SCRIPT_TOKENS or src.count('exec_command(') > calls:
         yield None, None
+    at = 0
     while at < len(found):
         if found[at][:2] != ('w', 'exec_command') or found[at+1:at+2] != [('p', '(', '')]:
             at += 1

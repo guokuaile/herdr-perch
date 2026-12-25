@@ -204,9 +204,21 @@ class DeliveryTests(Base):
         text = 'await tools.exec_command({env:{cmd:"rm -rf %s"}, title:"cmd", cmd:"git add -A", workdir:"%s"});' % (c.as_posix(), b.as_posix())
         self.assertEqual(state.mentioned([start, script(text)], 'codex', None, self.home, gaps), [b])
         self.assertEqual(gaps, [])
+        # A quote inside a comment or a pattern opens no string, and a call left hidden behind one is a gap.
+        make = 'await tools.exec_command({cmd:"make", workdir:"%s"})' % b.as_posix()
+        for text in ("// don't touch main\n"+make, "/* the user's choice */ "+make, 'const bare = s => s.replace(/"/g, "").replace(/[/\']/, ""); '+make,
+                     'const half = 4 / 2; // it\'s two\n'+make,
+                     'await tools.exec_command({cmd:"make", // don\'t forget the folder\n workdir:"%s"})' % b.as_posix()):
+            gaps = []
+            self.assertEqual(state.mentioned([start, script(text)], 'codex', None, self.home, gaps), [b], text)
+            self.assertEqual(gaps, [], text)
+        gaps = []
+        self.assertEqual(state.mentioned([start, script("const open = 'never closed; "+make)], 'codex', None, self.home, gaps), [])
+        self.assertEqual(gaps, [True], 'a call that could not be found is not passed over in silence')
         # One pass over a script, whatever it holds.
         began = time.monotonic()
-        for text in ('await tools.exec_command({cmd:"'+'\\"'*250000+'})', '"'+'cmd:"'*200000, 'await tools.exec_command({cmd:"x"});'*30000):
+        for text in ('await tools.exec_command({cmd:"'+'\\"'*250000+'})', '"'+'cmd:"'*200000, 'await tools.exec_command({cmd:"x"});'*30000,
+                     '= /'*300000, '/*'*400000, '//'+'\n//'*300000):
             list(state.scripted(text))
         self.assertLess(time.monotonic()-began, 5)
         gaps = []
