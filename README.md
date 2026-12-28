@@ -69,7 +69,7 @@ Click the **monitor icon at bottom left**. When space allows, the footer shows m
 
 ## Pick up the thread tomorrow
 
-Use the stacked layers button to open the **inbox**. Search recent local sessions by project, title or model. Read the turns, check the plan and open referenced files at their current local version. Select **恢复会话** and confirm **确认新建标签** to resume in the recorded directory.
+Use the stacked layers button to open the **inbox**. Recent local sessions are listed 48 at a time, with earlier ones one click away. The search covers all of them by project, title, model or program. Each turn shows what you asked and what the agent replied in full, with long text folded, and earlier turns load on request. Check the plan and open referenced files at their current local version. Select **恢复会话** and confirm **确认新建标签** to resume in the recorded directory.
 
 ![The same checkout investigation in the inbox, with three turns, a task list and account usage](images/inbox.png)
 
@@ -78,6 +78,8 @@ The interface mixes English labels and Chinese details. These screenshots come f
 ## Local data
 
 Perch runs locally and sends no telemetry to the author. For CodeBuddy CLI, [Resources](RECIPE.md#resources) reads the local session registry and a matching log only while this view is open. It uses Herdr state, reads waiting panes for questions, and inspects local CLI history, the sub-agent records of live sessions, process information, build reports and Git changes. It saves display choices, companion assignments and local tasks. Connected hosts, CLIs, project commands and links you open may use the network.
+
+The inbox timeline shows your prompts and the replies as written, with their paths and with links that carry no login or parameters. It masks credentials only, and only the forms it recognizes. [See what is masked](RECIPE.md#local-data-and-permissions) before you share your screen.
 
 **Deleting a session is permanent.** Close the CLI first, especially on Windows where an idle Codex session may look closed. Confirming deletion twice can also remove Codex subagent records and generated images. A shared history write can race with the deletion. [Check the exact scope, sequence and recovery limits](RECIPE.md#session-deletion) before using it.
 

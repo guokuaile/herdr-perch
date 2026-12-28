@@ -56,6 +56,14 @@ export function age(ms) {
   return m<1?"刚刚":m<60?m+" 分钟":Math.floor(m/60)+"h "+(m%60)+"m";
 }
 const qty = n => !Number.isFinite(n)?"—":n>=1e6?(n/1e6).toFixed(2)+"M":n>=1000?(n/1000).toFixed(1)+"k":String(n);
+// 时间线先要最近 30 轮，列表先要 48 个会话；点「更早」各多要一页，读多深由 desk.py 决定。
+const TURNS=30, PAGE=48;
+// 长文先显示开头：超过这些字数或行数就折叠，点一下展开。
+const FOLD={ask:[220,4],reply:[420,8]};
+const words = (id,s,size,color) => div().id(id).text_size(size).text_color(color).child(String(s??""));
+// 回复里的加粗和标题记号不显示。代码原样保留：行内和围栏里的不动，夹在字母、斜杠或星号之间的 ** 也不动。
+const plainer = s => s.split(/(```[\s\S]*?```|`[^`\n]*`)/).map((part,i)=>i%2?part
+  :part.replace(/(^|[^\w/*])\*\*(\S|\S.*?\S)\*\*(?![\w/*])/gm,"$1$2").replace(/^#{2,6}\s+/gm,"")).join("");
 async function sessionSnapshot(req) {
   const out=await runPython("desk.py",req);
   if (out.code!==0) throw new Error("local reader exit "+out.code);
@@ -120,8 +128,9 @@ export class Desk {
   constructor(cx,open) {
     this.open=!!open; this.hash=0; this.data={}; this.recall(); this.state="all";
     this.query=""; this.part="timeline"; this.listing=true;
+    this.turns=TURNS; this.count=PAGE; this.unfolded=new Set(); this.pending=null;
     this.search=InputState.new({placeholder:"搜索项目、会话或模型"});
-    this.search.on("change",(_e,cx)=>{this.query=this.search.value().trim().toLowerCase();this.confirm=null;cx.notify();
+    this.search.on("change",(_e,cx)=>{this.query=this.search.value().trim().toLowerCase().slice(0,80);this.confirm=null;this.count=PAGE;cx.notify();
       const query=this.query;
       this.debounce?.cancel();this.debounce=cx.timer.after(350,cx=>{if(query===this.query && this.open){if(this.page==="history")this.saved=this.current;this.refresh(cx,true);}});});
     this.edit=InputState.new({placeholder:"添加本地待办"});
@@ -162,13 +171,17 @@ export class Desk {
     this.ready=true;
     if (!this.open || (this.busy && !force)) return;
     const mode=this.page;
-    const req=JSON.stringify({mode,id:this.saved,previous:this.data.detail?.stamp});
+    const req=JSON.stringify({mode,id:this.saved,previous:this.data.detail?.stamp,
+      turns:this.turns,count:this.count,query:mode==="history"?this.query:""});
     const sequence=++this.hash;
     this.busy=true;
     cx.spawn(async cx=>{
+      let shallow=false;
       try {
         const parsed=await sessionSnapshot(req);
         if (sequence!==this.hash) return;
+        // 读得更深反而读不出这个会话（更早的部分对不上身份等）：和读取失败一样，退回最近一页。
+        if(this.turns>TURNS&&parsed.detail?.issue)throw new Error(parsed.detail.issue);
         if(parsed.detail?.unchanged && parsed.detail.stamp===this.data.detail?.stamp)parsed.detail=this.data.detail;
         this.data=parsed;
         this.stamp=Date.now();
@@ -177,12 +190,19 @@ export class Desk {
         if(mode==="history" && !this.query && !(this.erasing&&this.saved===this.erasing))this.saved=parsed.detail?.key;
       } catch(e) {
         if (sequence!==this.hash) return;
-        this.data={}; this.error="本地会话读取失败，点刷新重试";
+        // 更早的对话要把整份日志读完。读不出来就退回最近一页，免得之后每次刷新都把它重读一遍。
+        shallow=this.turns>TURNS;
+        if(shallow){
+          this.turns=TURNS;
+          notify({title:"更早的对话没有读出来",body:"日志太大或读取超时，已回到最近的对话。",level:"warning"});
+        }
+        else {this.data={}; this.error="本地会话读取失败，点刷新重试";}
       } finally {
         if (sequence===this.hash){
           // 待确认只认原来的会话号，那一行不在了就作废。
           if(this.confirm&&!this.data.history?.some(r=>this.confirm.endsWith(":"+r.key)))this.confirm=null;
-          this.busy=false;cx.notify();
+          this.busy=false;this.pending=null;cx.notify();
+          if(shallow)this.refresh(cx,true);
         }
       }
     });
@@ -199,6 +219,7 @@ export class Desk {
   }
   switchPage(page,cx) {
     this.page=page; this.state="all"; this.confirm=null; this.listing=true;
+    this.turns=TURNS; this.count=PAGE;
     setShared("perch.desk.page",page);
     this.search.set_value(""); this.query="";
     this.refresh(cx,true);cx.notify();
@@ -273,7 +294,7 @@ export class Desk {
     });
   }
   add(cx,value) {
-    const label=(value??this.edit.value()).trim().slice(0,260);
+    const label=(value??this.edit.value()).replace(/\s+/g," ").trim().slice(0,260);
     if(!label||!this.key||this.readOnly||this.loadingTasks)return;
     const saved=this.local[this.key]??={};
     saved.notes??=[];
@@ -283,10 +304,9 @@ export class Desk {
   }
   tasks(d,a) {
     const native=(d?.tasks||[]).map(t=>({...t}));
-    if (!native.length && !d?.prompts_only && d?.timeline?.[0]?.prompt && a?.status==="working") {
-      const head=d.timeline[0];
-      native.push({id:"turn-"+head.time,text:head.prompt,status:"in_progress",draft:true});
-    }
+    // 「当前请求」取最近一次提问；对助手提问的回答不算一个请求。
+    const head=!native.length&&!d?.prompts_only&&a?.status==="working"&&d?.timeline?.find(t=>t.prompt&&!t.asked);
+    if (head) native.push({id:"turn-"+head.time,text:head.prompt.replace(/\s+/g," ").slice(0,140),status:"in_progress",draft:true});
     const saved=this.local[this.key]||{};
     return native.map(t=>{
       const id=t.id+"-"+t.status;
@@ -351,11 +371,27 @@ export class Desk {
     }
     return card;
   }
+  // 一段话：左边标出是谁说的。长文先显示开头，展开状态只留在这次打开的页面里。
+  said(kind,i,turn,body,size,color) {
+    const [max,lines]=FOLD[kind], rows=body.split("\n"), long=body.length>max||rows.length>lines;
+    const id=this.key+":"+kind+":"+(turn.time||i), open=this.unfolded.has(id);
+    const shown=long&&!open?rows.slice(0,lines).join("\n").slice(0,max).trimEnd()+" …":body;
+    const block=v_flex().flex_1().min_w(0).gap(4)
+      .child(words("said-"+kind+"-"+i,shown,size,color).when(kind==="ask",el=>el.font_semibold()));
+    if(long)block.child(press("fold-"+kind+"-"+i,open?"收起":"展开全文",(_e,cx)=>{
+      if(open)this.unfolded.delete(id);else this.unfolded.add(id);
+      cx.notify();
+    }).flex_none().text_size(12).text_color(c.accent).child(open?"收起":"展开全文 · "+body.length+" 字"));
+    return h_flex().items_start().gap(9)
+      .child(words("who-"+kind+"-"+i,kind==="ask"?"你":"AI",11.5,kind==="ask"?c.accent:c.dim).w(18).flex_none().pt(2).font_semibold())
+      .child(block);
+  }
   timeline(d,compact=false) {
     const turns=d?.timeline||[];
+    const scope=d?.prompts_only?"仅提问 · 最近 "+turns.length+" 条":(d?.more||d?.capped?"最近 ":"共 ")+turns.length+" 轮 · 新到旧";
     const root=v_flex().flex_1().min_h(0).overflow_hidden().gap(7)
       .when(!compact||d?.prompts_only,root=>root.child(heading("clock","时间线").child(fill())
-        .child(text(d?.prompts_only?"仅提问 · 最近 "+turns.length+" 条":"最近 "+turns.length+" 轮 · 新到旧",12,c.dim))));
+        .child(words("timeline-scope",scope,12,c.dim))));
     const list=scroll("timeline-"+this.key);
     if(!turns.length){
       const hint=d?.issue||(this.busy?"正在读取对话…":d?"这段日志里还没有可展示的提问。":"打开终端查看实时对话，或在最近会话中查看历史记录。");
@@ -378,13 +414,14 @@ export class Desk {
         .child(text(article[1],13.5).font_semibold().flex_none())
         .child(text("微信原文 ↗",12.5,c.accent).flex_none())
         .child(text(article[2],11.5,c.dim).min_w(0).truncate())
-        :text(turn.prompt,13.5).font_semibold();
+        :this.said("ask",i,turn,turn.prompt,13.5,c.ink);
       const entry=v_flex().flex_1().min_w(0).gap(6).pt(8).pb(13)
         .child(row(6).child(text(meta.join("   ·   "),12.5,c.dim).truncate().flex_1())
           .when(!this.readOnly&&!this.loadingTasks,el=>el.child(press("to-task-"+i,"添加到待办",(_e,cx)=>this.add(cx,turn.prompt))
             .h(26).px(7).rounded(5).hover(s=>s.bg(c.mutedBlue)).child(text("＋ 待办",12.5,c.accent)))))
+        .when(!!turn.asked,el=>el.child(words("asked-"+i,"回答提问 · "+turn.asked,12,c.dim)))
         .child(prompt)
-        .when(!!turn.reply,el=>el.child(text(turn.reply.replace(/\*\*(.+?)\*\*/g,"$1").replace(/(^|\s)#{2,6}\s+/g,"$1"),13,c.secondary)))
+        .when(!!turn.reply,el=>el.child(this.said("reply",i,turn,plainer(turn.reply),13,c.secondary)))
         .when(!!turn.files?.length,el=>{
           const files=row(12).flex_wrap();
           for(const [n,name] of turn.files.slice(0,5).entries()){
@@ -396,7 +433,8 @@ export class Desk {
             files.child(press("document-"+i+"-"+n,"打开 "+name,(_event,cx)=>cx.spawn(async()=>{
               try{
                 const mac=window()?.platform==="macos";
-                const {path,error}=await sessionSnapshot(JSON.stringify({mode:mac?"reference":"open",id:d.key,handle}));
+                // 要和页面上同样多的轮次：更早一页里的文件，只有读到那一页才认得。
+                const {path,error}=await sessionSnapshot(JSON.stringify({mode:mac?"reference":"open",id:d.key,handle,turns:this.turns}));
                 if(error || !localPath(path))throw new Error(error || "原文件已移动、删除或不可访问");
                 if(mac && (await exec("/usr/bin/open",["-t",path],{timeout:5000})).code!==0)
                   throw new Error("文本编辑器无法打开文件");
@@ -413,10 +451,18 @@ export class Desk {
         .child(div().size(9).rounded(5).bg(i?c.track:c.accent))
         .when(i+1<turns.length,el=>el.child(div().w(1).flex_1().bg(c.line)))).child(entry));
     });
+    // 更早的轮次不在这次读到的范围里：再要一页，desk.py 会把整份日志读完。
+    // 只认这个按钮自己发出的请求：后台的定时刷新不占用它，也不改它的文字。
+    if(d?.more)list.child(press("more-turns","加载更早的对话",(_e,cx)=>{
+      if(this.pending)return;
+      this.pending="turns";this.turns+=TURNS;this.refresh(cx,true);cx.notify();
+    }).flex_none().h(30).ml(26).px(9).rounded(6).text_size(12.5).text_color(c.accent).hover(s=>s.bg(c.mutedBlue))
+      .child(this.pending==="turns"?"读取中…":"加载更早的对话"));
+    else if(d?.capped)list.child(words("turns-capped","只显示最近 "+turns.length+" 轮，更早的恢复会话后在终端里看。",12,c.dim).flex_none().pl(26).py(8));
     return root.child(list);
   }
   select(a,cx) {
-    this.listing=false;this.confirm=null;
+    this.listing=false;this.confirm=null;this.turns=TURNS;
     if(this.page==="history"){this.saved=a.key;setShared("perch.desk.saved",a.key)}
     else {this.selected=a.address;}
     this.refresh(cx,true);
@@ -470,6 +516,12 @@ export class Desk {
           .w(21).h(45).justify_center().tooltip(a.pane?"进入终端":"预览子助手")
           .child(text("↗",15,on?c.accent:c.dim)))));
     }
+    // 这一页以外还有会话：再要一页。搜索时 desk.py 在全部会话里找，这里是还没列出的匹配数。
+    if(saved&&this.data.more>0)list.child(press("more-sessions","显示更早的会话",(_e,cx)=>{
+      if(this.pending)return;
+      this.pending="sessions";this.count+=PAGE;this.refresh(cx,true);cx.notify();
+    }).flex_none().h(34).justify_center().rounded(7).text_size(12.5).text_color(c.accent).hover(s=>s.bg(c.hover))
+      .child(this.pending==="sessions"?"读取中…":(this.query?"更多匹配的会话 · 还有 ":"更早的会话 · 还有 ")+this.data.more+" 个"));
     panel.child(list);
     if(!saved&&!spaces().find(s=>s.active)?.machine){
       const start=k=>{
@@ -540,8 +592,11 @@ export class Desk {
     }
     const saved=this.page==="history";
     const list=saved?this.data.history||[]:this.rows.map(a=>({...a,provider:source(a)}));
+    // 最近会话由 desk.py 在全部会话里搜；这里按同样的四个字段先筛已经拿到的行，结果回来之前列表就跟着变。
+    const hay=a=>saved?[a.title,a.project,a.model,appName(a.provider)]
+      :[a.title,a.project,a.address,a.space_name,a.branch,a.machine,a.pane_name,a.model,appName(a.provider)];
     const rows=list.filter(a=>(saved||this.state==="all"||a.status===this.state)
-      &&(!this.query||[a.title,a.project,a.address,a.space_name,a.branch,a.machine,a.pane_name,a.model,appName(a.provider)].join(" ").toLowerCase().includes(this.query)));
+      &&(!this.query||hay(a).join(" ").toLowerCase().includes(this.query)));
     if(!saved){
       const spaceOrder=new Map(spaces().map((space,i)=>[space.id,i]));
       const pos=new Map(rows.map((a,i)=>[a.address,i]));
@@ -557,6 +612,8 @@ export class Desk {
     if(this.key!==key){
       if(this.key)this.drafts.set(this.key,this.edit.value());
       this.key=key;
+      // 换了一个会话，不管是点的还是搜索、删除带出来的：从最近一页看起，不把上一个会话读过的深度带过来。
+      this.turns=TURNS;
       this.edit.set_value(this.drafts.get(key)||"");
     }
     const tasks=this.tasks(d,selected);

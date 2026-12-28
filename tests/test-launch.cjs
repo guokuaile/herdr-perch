@@ -231,7 +231,7 @@ console.log("Compact footer without launchers: resume palettes in light and dark
  }
  deskApi.window=api.window;deskApi.exec=async(...args)=>{requests.push(args);return {code:0}};
  const key="12345678-1234-1234-1234-123456789abc";
- const desk=Object.assign(Object.create(Desk.prototype),{key,page:"history",local:{},edit:{}});
+ const desk=Object.assign(Object.create(Desk.prototype),{key,page:"history",local:{},edit:{},turns:30,unfolded:new Set()});
  const url="https://mp.weixin.qq.com/s/AbcdeF01GHIJk_lmn-2345";
  const entries=[url,url+"?secret=1",url.replace(".com/",".com.invalid/"),"[hidden]"];
  handlers.clear();
@@ -247,7 +247,7 @@ console.log("Compact footer without launchers: resume palettes in light and dark
  const opened=[];
  deskApi.exec=async(binary,args)=>{
    if(binary==="python3"){
-     assert.deepEqual(JSON.parse(args.at(-1)),{mode:"reference",id:key,handle:"ref"});
+     assert.deepEqual(JSON.parse(args.at(-1)),{mode:"reference",id:key,handle:"ref",turns:30});
      return {code:0,stdout:JSON.stringify({path:"/tmp/Note 1.md"})};
    }
    opened.push([binary,...args]);return {code:0};

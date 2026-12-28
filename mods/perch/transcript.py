@@ -1,4 +1,5 @@
 """Bounded, read-only transcript summaries for Perch."""
+import bisect
 import collections
 import datetime
 import json
@@ -7,26 +8,109 @@ import os
 import hashlib
 from pathlib import Path
 
-MAX_BYTES = 6 * 1024 * 1024
-RECOVERY_BYTES = 64 * 1024 * 1024
-_SECRET = re.compile(r'(?i)(?:sk-[A-Za-z0-9_-]{12,}|(?:api[_-]?key|token|password|secret)\s*[:=]\s*\S+|https?://\S+|(?:[A-Z]:[\\/]|\\\\)[^\r\n]*|/[A-Za-z0-9_.\-/]+)')
+# A detail read covers the last 64 MiB. Asking for earlier turns reads the whole log.
+MAX_BYTES = 64 * 1024 * 1024
+DEEP_BYTES = 4 * 1024 ** 3
+TURNS = 30
+# shortcut: the window takes at most 8 MiB from this script, so a timeline stops at 180 turns
+# of 3000 + 6000 characters; to show more, page the timeline instead of raising these.
+MAX_TURNS = 180
+PROMPT_CHARS = 3000
+REPLY_CHARS = 6000
+# What is hidden. Nothing here parses a value: each rule names a trigger and a span that is simple to
+# state, and hides more rather than less. Every trigger is found on the text as written, each gets its
+# own span, and the spans are merged: no match can eat the trigger of another, in the same rule or not.
+# A credential's name, then a colon or an equals sign with only spaces and a little punctuation between.
+# A space is any whitespace but a line break: a tab, a no-break or a full-width space counts.
+_NAMES = r'(?i)(?:(?:api|access|secret|private)[_-]?(?:access[_-]?)?key|token|password|passwd|secret)'
+_NAME = re.compile(_NAMES + r'(?:[^\S\n]*(?:[^\w\s]|_)){0,12}[^\S\n]*[:：=＝]')
+# Text shown on one line has its line breaks turned into spaces, so there a line break is a space too.
+_NAME_ACROSS = re.compile(_NAMES + r'(?:\s*(?:[^\w\s]|_)){0,12}\s*[:：=＝]')
+# After Bearer, the next word.
+_BEARER = re.compile(r'(?i)bearer(?=\s)')
+_WORD = re.compile(r'\s+\S{8,}')
+# A key that starts a word with sk-, and tokens with a well-known prefix. Two patterns, searched
+# apart: a key that runs straight into a prefix must not take that prefix's own, longer span away.
+_KEY = re.compile(r'(?i)(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{12,}')
+_PREFIXED = re.compile(r'(?i)(?:gh[pousr]_|github_pat_|xox[a-z]-|xapp-)[A-Za-z0-9_.=+/~-]{8,}')
+# A link with a login or parameters: one with an @, a ? or an = anywhere before the next whitespace.
+_RUN = re.compile(r'://\S*')
+_SCHEME = re.compile(r'[A-Za-z0-9+.-]{0,64}$')
+# Titles only: links and paths.
+_PLACES = re.compile(r'(?i)(?:https?://\S+|(?:[A-Z]:[\\/]|\\\\)[^\r\n]*|/[A-Za-z0-9_.\-/]+)')
 _SPACE = re.compile(r'\s+')
+_INK = re.compile(r'\S')
 
-def clean(text, limit=140):
+def _hide(text, places=True, across=False):
+    """Credentials become [hidden]. Titles hide links and paths as well (`places`); timeline text shows them.
+    `across` is for text that will be shown on one line."""
+    spans = [found.span() for rule in ((_KEY, _PREFIXED, _PLACES) if places else (_KEY, _PREFIXED)) for found in rule.finditer(text)]
+    breaks = None
+    for name in (_NAME_ACROSS if across else _NAME).finditer(text):
+        # The rest of the line the value starts on: this line, or the next one when nothing follows the sign.
+        if breaks is None:
+            breaks = [found.start() for found in re.finditer('\n', text)]
+        value = _INK.search(text, name.end())
+        at = bisect.bisect_left(breaks, value.start()) if value else len(breaks)
+        spans.append((name.start(), breaks[at] if at < len(breaks) else len(text)))
+    for bearer in _BEARER.finditer(text):
+        word = _WORD.match(text, bearer.end())
+        if word:
+            spans.append((bearer.start(), word.end()))
+    for run in _RUN.finditer(text):
+        if re.search(r'[@?=]', run[0]):
+            # Hidden whole, from the scheme: no part of such a link is safe to keep.
+            spans.append((run.start() - len(_SCHEME.search(text, max(0, run.start() - 64), run.start())[0]), run.end()))
+    parts, at = [], 0
+    for start, end in sorted(spans):
+        if start > at:
+            parts += [text[at:start], '[hidden]']
+        elif not parts:
+            parts.append('[hidden]')
+        at = max(at, end)
+    return ''.join(parts) + text[at:]
+
+
+def _upto(text, size):
+    """The first `size` characters and on to the end of the word that falls there: a word is hidden
+    or shown as a whole, never judged by its first half."""
+    stop = _SPACE.search(text, size)
+    return text[:stop.start()] if stop else text
+
+
+def clean(text, limit=140, places=True):
     if not isinstance(text, str):
         return ''
-    text = re.sub(r'(?i)(?:bearer\s+|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_.=-]{8,}', '[hidden]', text[:max(4096,limit)])
-    text = _SECRET.sub('[hidden]', text)
-    text = _SPACE.sub(' ', text).strip()
+    text = _SPACE.sub(' ', _hide(_upto(text, max(4096, limit)), places, True)).strip()
     return text[:max(0, limit)]
 
-def _skill(name, args):
+
+def passage(text, limit):
+    """Timeline text, shown whole: credentials hidden, links and paths readable, line breaks kept, any cut marked."""
+    if not isinstance(text, str):
+        return ''
+    text = text.strip()
+    read = _upto(text, limit * 4)
+    body = re.sub(r'[^\S\n]+', ' ', _hide(read, False))
+    body = re.sub(r'\n{3,}', '\n\n', re.sub(r' ?\n ?', '\n', body)).strip()
+    if len(read) < len(text) or len(body) > limit:
+        shown = body[:limit]
+        # Not half a marker either.
+        mark = shown.rfind('[')
+        if mark >= 0 and len(shown) - mark < 8 and '[hidden]'.startswith(shown[mark:]):
+            shown = shown[:mark]
+        body = '\n'.join(filter(None, [shown.rstrip(), '…（已截断，原文 %d 字）' % len(text)]))
+    return body
+
+def _skill(name, args, whole=False):
     # Keep a standalone public article permalink. Never pass tracking or auth parameters through.
     article = re.fullmatch(r'(https://mp\.weixin\.qq\.com/s/[A-Za-z0-9_-]{22})(?:[?#]\S*)?', (args or '').strip())
-    return ('/' + name + ' ' + (article[1] if article else clean(args))).strip()[:140]
+    if article or not whole:
+        return ('/' + name + ' ' + (article[1] if article else clean(args))).strip()[:140]
+    return ('/' + name + ' ' + passage(args, PROMPT_CHARS)).strip()
 
 
-def history_input(home, provider, text):
+def history_input(home, provider, text, whole=False):
     """Keep installed skill invocations, without treating CLI controls or paths as prompts."""
     if not isinstance(text, str):
         return ''
@@ -34,18 +118,18 @@ def history_input(home, provider, text):
     if text.startswith('/'):
         match = re.fullmatch(r'/([A-Za-z][\w-]{0,79})(?:\s+(.*))?', text, re.S)
         if provider == 'claude' and match and (home / '.claude/skills' / match[1] / 'SKILL.md').is_file():
-            return _skill(match[1], match[2])
+            return _skill(match[1], match[2], whole)
         return ''
-    return '' if text.startswith(('<', '!')) else _prompt(text)
+    return '' if text.startswith(('<', '!')) else _prompt(text, whole)
 
 
-def _prompt(content):
+def _prompt(content, whole=False):
     text = _text(content).strip()
     # Skill requests precede the name with a matching message. Local controls are name-first.
     if text.startswith('<command-message>'):
         match = re.fullmatch(r'<command-message>([a-zA-Z][\w.:-]{0,79})</command-message>\s*'
                              r'<command-name>/\1</command-name>\s*(?:<command-args>(.*?)</command-args>)?', text, re.S)
-        return _skill(match[1], match[2]) if match else ''
+        return _skill(match[1], match[2], whole) if match else ''
     # CLI wrappers inject context with the user role. Only show actual requests.
     if not text or text.lower().startswith(('# agents.md instructions', '<environment_context', '<permissions instructions', '<user_message_question_reply>', '<send_user_message_question_reply>', '<environment_details>', '<collaboration_mode>', '<subagent_notification>',
         '<hook_prompt','<system-reminder','<command-','<local-command','<task-notification',
@@ -53,7 +137,34 @@ def _prompt(content):
         '<instructions>','<skill>','<app-context','<context_window','<developer_instructions',
         'this session is being continued from a previous conversation')):
         return ''
-    return clean(text)
+    return passage(text, PROMPT_CHARS) if whole else clean(text)
+
+
+_REPLY = re.compile(r'<((?:send_)?user_message_question_reply)>\s*(\[.*\])\s*</\1>', re.S)
+
+
+def _said(value):
+    """An answer as text: a string, the choices of a multi-select, or a number."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, list):
+        return '、'.join(filter(None, map(_said, value)))
+    return str(value) if type(value) in (int, float) else ''
+
+
+def _answer(pairs):
+    """What the user chose when the agent asked: the answers, then the questions they belong to."""
+    pairs = [(q, _said(v)) for q, v in pairs if isinstance(q, str) and _said(v)]
+    return passage('；'.join(v for _, v in pairs), PROMPT_CHARS), clean('；'.join(q for q, _ in pairs), 300, False)
+
+
+def _question_reply(content):
+    match = _REPLY.fullmatch(_text(content).strip())
+    try:
+        items = json.loads(match[2]) if match else []
+    except ValueError:
+        items = []
+    return _answer((i.get('question'), i.get('answer')) for i in items if isinstance(i, dict))
 
 
 def _checklist(content, state):
@@ -203,7 +314,7 @@ def history_prompts(home, provider, sid):
             owner, msg, stamp = row.get('sessionId'), row.get('display'), row.get('timestamp')
         if owner != sid:
             continue
-        text = history_input(home, provider, msg)
+        text = history_input(home, provider, msg, True)
         if text and text != '[hidden]':
             turns.append(dict(time=_time(stamp), prompt=text, reply='', tools=0, files=[], tokens=None))
     return list(reversed(turns))
@@ -261,15 +372,17 @@ def _activity(name):
     if any(x in name for x in ('read', 'search', 'glob', 'grep')): return 'read'
     return None
 
-def parse(path, provider, session_id, detail=True, reference_id=None):
+def parse(path, provider, session_id, detail=True, reference_id=None, turns=TURNS):
     if provider not in ('claude', 'codex') or not isinstance(session_id, str) or not session_id:
         raise ValueError('invalid transcript selector')
     path = Path(path)
     _verify_header(path, provider, session_id)
-    result = _parse_tail(path, provider, session_id, detail, MAX_BYTES if detail else 1024 * 1024)
-    # A single long tool run can push its prompt out of the tail. Recompute, never add totals twice.
-    if detail and result['partial'] and not result['timeline']:
-        result = _parse_tail(path, provider, session_id, detail, RECOVERY_BYTES)
+    # shortcut: earlier turns re-read the whole log on every change, seconds for a multi-GiB one;
+    # keep a per-session offset index once such logs are read this way often.
+    limit = (DEEP_BYTES if turns > TURNS else MAX_BYTES) if detail else 1024 * 1024
+    result = _parse_tail(path, provider, session_id, detail, limit, turns)
+    if result['more'] and turns >= MAX_TURNS:
+        result.update(more=False, capped=True)
     for turn in result['timeline']:
         paths = turn.pop('_paths', {})
         if detail and reference_id:
@@ -278,7 +391,7 @@ def parse(path, provider, session_id, detail=True, reference_id=None):
     return result
 
 
-def _parse_tail(path, provider, session_id, detail, limit):
+def _parse_tail(path, provider, session_id, detail, limit, wanted=TURNS):
     result = dict(model=None, context=None, window=None, tokens=None, input=None, output=None, cached=None, partial=path.stat().st_size > limit, tasks=[], timeline=[], last='', activity=None, activityTime=None, commitTime=None)
     tasks = {}
     turns = []
@@ -296,6 +409,13 @@ def _parse_tail(path, provider, session_id, detail, limit):
             result['activityTime'] = stamp or None
             # Keep the event through later status checks between two UI polls.
             if kind == 'commit': result['commitTime'] = stamp or None
+    def begin(text, stamp, asked=''):
+        nonlocal current
+        result['activity'] = None
+        result['activityTime'] = None
+        current = {'time': stamp, 'prompt': text, 'reply': '', 'tools': 0, 'files': [], 'tokens': None}
+        if asked: current['asked'] = asked
+        turns.append(current)
     for a in _read(path, limit):
         if not isinstance(a, dict):
             continue
@@ -308,7 +428,17 @@ def _parse_tail(path, provider, session_id, detail, limit):
         typ = a.get('type')
         stamp = _time(a.get('timestamp'))
         if provider == 'claude':
-            if typ not in ('user', 'assistant') or a.get('isSidechain'):
+            if a.get('isSidechain'):
+                continue
+            if typ == 'attachment':
+                # Typed while the agent was busy: delivered mid-turn as an attachment, never as a user row.
+                queued = a.get('attachment') if isinstance(a.get('attachment'), dict) else {}
+                origin = queued.get('origin') if isinstance(queued.get('origin'), dict) else {}
+                if queued.get('type') == 'queued_command' and queued.get('commandMode') == 'prompt' and origin.get('kind') == 'human':
+                    text = _prompt(queued.get('prompt'), True)
+                    if text: begin(text, stamp)
+                continue
+            if typ not in ('user', 'assistant'):
                 continue
             m = a.get('message') or {}
             if not isinstance(m, dict): continue
@@ -331,12 +461,11 @@ def _parse_tail(path, provider, session_id, detail, limit):
                             item=tasks.pop(original)
                             item["id"]=linked.group(1)
                             tasks[item["id"]]=item
-                text = '' if a.get('isMeta') or a.get('isCompactSummary') else _prompt(content)
-                if text:
-                    result['activity']=None
-                    result['activityTime']=None
-                    current = {'time': stamp, 'prompt': text, 'reply': '', 'tools': 0, 'files': [], 'tokens': None}
-                    turns.append(current)
+                text, asked = ('' if a.get('isMeta') or a.get('isCompactSummary') else _prompt(content, True)), ''
+                chosen = a.get('toolUseResult')
+                if isinstance(chosen, dict) and isinstance(chosen.get('answers'), dict) and isinstance(chosen.get('questions'), list):
+                    text, asked = _answer(chosen['answers'].items())
+                if text: begin(text, stamp, asked)
             else:
                 result['model'] = m.get('model') if m.get('model') not in ('<synthetic>', None) else result['model']
                 usage = m.get('usage') or {}
@@ -364,8 +493,8 @@ def _parse_tail(path, provider, session_id, detail, limit):
                         current['tools'] += 1
                         _track_files(current, arguments)
                 if current:
-                    text = clean(_text(content))
-                    if text: current['reply'] = text; result['last'] = text
+                    text = passage(_text(content), REPLY_CHARS)
+                    if text: current['reply'] = text; result['last'] = clean(text)
         elif provider == 'codex':
             if typ == 'turn_context':
                 result['model'] = p.get('model') or result['model']
@@ -407,16 +536,14 @@ def _parse_tail(path, provider, session_id, detail, limit):
                         _track_files(current, arguments)
                     if detail: _tasks([p], tasks)
                 elif sub == 'message' and p.get('role') in ('user', 'assistant'):
-                    text = _prompt(p.get('content')) if p['role']=='user' else clean(_text(p.get('content')))
+                    text, asked = (_prompt(p.get('content'), True) if p['role']=='user' else passage(_text(p.get('content')), REPLY_CHARS)), ''
+                    if p['role']=='user' and not text: text, asked = _question_reply(p.get('content'))
                     if detail and p['role']=='assistant' and text: _checklist(p.get('content'),checklist)
                     if not text: continue
                     if p['role'] == 'user':
-                        result['activity']=None
-                        result['activityTime']=None
-                        current = {'time': stamp, 'prompt': text, 'reply': '', 'tools': 0, 'files': [], 'tokens': None}
-                        turns.append(current)
+                        begin(text, stamp, asked)
                     elif current:
-                        current['reply'] = text; result['last'] = text
+                        current['reply'] = text; result['last'] = clean(text)
     if provider == 'claude' and usage_by_message:
         total = collections.Counter()
         for u in usage_by_message.values():
@@ -433,5 +560,7 @@ def _parse_tail(path, provider, session_id, detail, limit):
         result['cached'] = last_total.get('cached_input_tokens')
         result['tokens'] = last_total.get('total_tokens')
     result['tasks'] = [t for t in (tasks or checklist).values() if t['text']][:50]
-    result['timeline'] = turns[-30:][::-1]
+    result['timeline'] = turns[-wanted:][::-1]
+    # Earlier turns exist, or may: the read stopped before the start of the log.
+    result['more'] = result['partial'] or len(turns) > wanted
     return result

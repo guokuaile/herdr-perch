@@ -10,9 +10,15 @@ import subprocess
 import shutil
 import sys
 from quota import quotas
-from transcript import clean, parse, history_prompts, history_input
+from transcript import clean, parse, history_prompts, history_input, TURNS, MAX_TURNS
 
 UUID = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
+# The names the window shows and searches by.
+LABELS = {'codex': 'Codex', 'claude': 'Claude'}
+PAGE = 48
+# shortcut: the whole prompt history is read on each refresh, up to this much of its end;
+# past that the oldest sessions leave the list and the page says so. An index file would be the fix.
+HISTORY_BYTES = 64 * 1024 * 1024
 
 
 def local_path(value):
@@ -124,15 +130,15 @@ def document(raw, cwd, home):
         return None
 
 
-def reference(record, home, handle):
+def reference(record, home, handle, turns=TURNS):
     if not record or not isinstance(handle,str) or not re.fullmatch('[a-f0-9]{64}',handle): return None
     resolved = {}
-    result = summary(record,home,documents=resolved)
+    result = summary(record,home,documents=resolved,turns=turns)
     if any(handle in turn.get('links',{}).values() for turn in result['timeline']):
         return resolved.get(handle)
 
 
-def summary(r, home, detail=True, previous=None, documents=None):
+def summary(r, home, detail=True, previous=None, documents=None, turns=TURNS):
     sid = r['session_id']
     provider = r['provider']
     result = dict(key=sid, provider=provider, model=clean(r.get('model'),60),
@@ -144,7 +150,7 @@ def summary(r, home, detail=True, previous=None, documents=None):
             result['issue'] = '会话日志不可用'
             return result
         stat = path.stat()
-        stamp = f'{sid}-{stat.st_ino}-{stat.st_size}-{stat.st_mtime_ns}-{r.get("updated_at")}-{int(detail)}'
+        stamp = f'{sid}-{stat.st_ino}-{stat.st_size}-{stat.st_mtime_ns}-{r.get("updated_at")}-{int(detail)}-{turns}'
         tasks = project_tasks(home,sid) if provider=='claude' and detail else []
         if tasks:
             stamp += hashlib.sha256(json.dumps(tasks,ensure_ascii=False).encode()).hexdigest()[:16]
@@ -156,7 +162,7 @@ def summary(r, home, detail=True, previous=None, documents=None):
                 handle = hashlib.sha256((sid+'\0'+file).encode()).hexdigest()
                 if documents is not None: documents[handle]=file
                 return handle
-        info = parse(path,provider,sid,detail,reference_id)
+        info = parse(path,provider,sid,detail,reference_id,turns)
         result['stamp']=stamp
         if not info.get('model'):
             info['model']=result['model']
@@ -177,7 +183,8 @@ def summary(r, home, detail=True, previous=None, documents=None):
     return result
 
 
-def history(home):
+def sessions(home):
+    """Every session that can be listed, by ID."""
     index = {}
     issues = []
     db = home/'.codex/state_5.sqlite'
@@ -187,7 +194,7 @@ def history(home):
                 for sid,file,when,cwd,title,model in c.execute(
                     "SELECT id,rollout_path,updated_at,cwd,title,model FROM threads "
                     "WHERE source='cli' AND (has_user_event=1 OR length(trim(title))>0) "
-                    "AND archived=0 ORDER BY updated_at DESC LIMIT 48"):
+                    "AND archived=0 ORDER BY updated_at DESC"):
                     if isinstance(sid,str) and UUID.fullmatch(sid) and isinstance(file,str):
                         index.setdefault(sid,dict(session_id=sid,provider='codex',cwd=cwd,title=title,
                                                   model=model,transcript_path=file,updated_at=int(when)*1000))
@@ -197,21 +204,28 @@ def history(home):
     if log.is_file() and not log.is_symlink():
         try:
             with log.open('rb') as f:
-                f.seek(max(log.stat().st_size-1024*1024,0))
-                lines=f.read(1024*1024).splitlines()
+                size=log.stat().st_size
+                f.seek(max(size-HISTORY_BYTES,0))
+                lines=f.read(HISTORY_BYTES).splitlines()
+            if size>HISTORY_BYTES:
+                issues.append('Claude 输入历史太长，更早的会话没有列出')
+            # Most lines belong to a session already listed or to one whose log is gone: settle those first.
+            gone=set()
             for raw in reversed(lines):
                 try:
                     item=json.loads(raw)
                     sid=item.get('sessionId')
                     cwd=item.get('project')
+                    if (not isinstance(sid,str) or sid in index or not isinstance(cwd,str) or (sid,cwd) in gone
+                            or not UUID.fullmatch(sid)):
+                        continue
                     label=history_input(home, 'claude', item.get('display'))[:80]
                     if not label or label.startswith(('[hidden]','<','!')):
-                        continue
-                    if not isinstance(sid,str) or not UUID.fullmatch(sid) or sid in index or not isinstance(cwd,str):
                         continue
                     folder=re.sub(r'[^a-zA-Z0-9]','-',cwd)
                     path=home/'.claude/projects'/folder/(sid+'.jsonl')
                     if not path.is_file():
+                        gone.add((sid,cwd))
                         continue
                     index[sid]=dict(session_id=sid,provider='claude',cwd=cwd,title=label.lstrip('/'),
                                     transcript_path=str(path),updated_at=int(item.get('timestamp') or 0))
@@ -219,24 +233,38 @@ def history(home):
                     continue
         except OSError:
             issues.append('Claude 历史索引不可读')
+    return index, issues
+
+
+def history(home, count=PAGE, query='', keep=None):
+    """One page of sessions, newest first, and how many more there are. `keep` stays listed past the page."""
+    index, issues = sessions(home)
     rows=[]
+    more=0
     for r in sorted(index.values(),key=lambda v:-v['updated_at']):
         cwd=r.get('cwd')
         if not local_path(cwd) or not file_for(r,home):
             continue
-        rows.append(dict(key=r['session_id'], provider=r['provider'],project=Path(cwd).name,
-                         title=clean(r.get('title'),80),model=clean(r.get('model'),50),
-                         time=r['updated_at'],resume=str(local_path(cwd)) if local_path(cwd).is_dir() else None))
-        if len(rows)>=48:
-            break
-    return rows,index,issues
+        row = dict(key=r['session_id'], provider=r['provider'],project=Path(cwd).name,
+                   title=clean(r.get('title'),80),model=clean(r.get('model'),50),
+                   time=r['updated_at'],resume=str(local_path(cwd)) if local_path(cwd).is_dir() else None)
+        # The same words the window filters by: title, project, model and program name.
+        if query and query not in ' '.join((row['title'],row['project'],row['model'],LABELS[row['provider']])).lower():
+            continue
+        if len(rows)>=count and row['key']!=keep:
+            more += 1
+        else:
+            rows.append(row)
+    return rows,index,issues,more
 
 
 def snapshot(request, home):
     mode = request.get('mode')
+    turns = request.get('turns')
+    turns = min(turns, MAX_TURNS) if type(turns) is int and turns > TURNS else TURNS
     if mode in ('reference', 'open'):
-        record = history(home)[1].get(request.get('id'))
-        path = reference(record, home, request.get('handle'))
+        record = sessions(home)[0].get(request.get('id'))
+        path = reference(record, home, request.get('handle'), turns)
         if mode == 'open' and path:
             # Always launch a text editor, never the file's executable association.
             editors = ('notepad.exe',) if os.name == 'nt' else ('gnome-text-editor', 'kate', 'gedit', 'mousepad', 'pluma', 'xed', 'kwrite', 'code')
@@ -253,13 +281,15 @@ def snapshot(request, home):
         return {'path': path}
     out = {'issues': [], 'quota': quotas(home)}
     if mode == 'history':
-        saved, index, issues = history(home)
-        out.update(history=saved, issues=issues)
+        count, query = request.get('count'), request.get('query')
+        saved, index, issues, more = history(home, min(count, 4800) if type(count) is int and count > 0 else PAGE,
+                                             query.strip().lower()[:80] if isinstance(query, str) else '', request.get('id'))
+        out.update(history=saved, issues=issues, more=more)
         if saved:
             sid = request.get('id')
             if not any(r['key'] == sid for r in saved):
                 sid = saved[0]['key']
-            out['detail'] = summary(index[sid], home, True, request.get('previous'))
+            out['detail'] = summary(index[sid], home, True, request.get('previous'), turns=turns)
     return out
 
 
