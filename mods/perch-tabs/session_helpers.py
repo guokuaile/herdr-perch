@@ -186,10 +186,10 @@ def codex_processes(table, front):
     return holders
 
 
-def codex_helpers(home, files, now):
+def codex_helpers(records, now):
     """The helpers among the records one Codex process holds open: each names the session that made it."""
     rows = []
-    for sid, path, _, source in logs.codex_logs(home, files):
+    for sid, path, _, source in records:
         made = source.get('subagent') if isinstance(source, dict) else None
         made = made.get('thread_spawn') if isinstance(made, dict) else None
         if not isinstance(made, dict):
@@ -200,6 +200,57 @@ def codex_helpers(home, files, now):
         name = ' · '.join(part for part in (clip(made.get('agent_nickname'))[:24], clip(made.get('agent_role'))[:24]) if part)
         rows.append((age, dict(id=sid, name=name or 'Subagent', note=clip(made.get('agent_path')), app='codex')))
     return settled([row for _, row in sorted(rows, key=lambda pair: pair[0])][:MOST])
+
+
+def codex_question(lines):
+    """Return the newest unanswered call ID; an async acceptance is not an answer."""
+    pending = {}
+    for line in lines:
+        if not (pending and b'"function_call_output"' in line) and not any(key in line for key in
+                (b'"task_started"', b'"task_complete"', b'"turn_aborted"', b'"error"', b'"request_user_input', b'question_reply>')):
+            continue
+        event = load(line)
+        p = event.get('payload')
+        if not isinstance(p, dict):
+            continue
+        kind, key = p.get('type'), p.get('call_id')
+        if event.get('type') == 'event_msg':
+            if kind in ('task_started', 'turn_aborted', 'error') or (kind == 'task_complete' and p.get('error')):
+                pending.clear()
+            elif kind == 'task_complete':
+                pending = {k: v for k, v in pending.items() if v[0] == 'request_user_input_async'}
+        if event.get('type') != 'response_item':
+            continue
+        if kind == 'function_call' and p.get('name') in ('request_user_input_async', 'request_user_input'):
+            args = load(p.get('arguments')) if isinstance(p.get('arguments'), str) else {}
+            questions = args.get('questions')
+            if isinstance(key, str) and key and isinstance(questions, list) and questions:
+                pending[key] = (p['name'], set(range(len(questions))))
+        elif kind == 'function_call_output' and isinstance(key, str) and key in pending:
+            out = p.get('output')
+            if pending[key][0] == 'request_user_input' or not isinstance(out, str) or load(out).get('accepted') is not True:
+                del pending[key]
+        elif pending and kind == 'message' and p.get('role') == 'user':
+            text = logs.output_text(p.get('content')).strip()
+            match = re.fullmatch(r'<((?:send_)?user_message_question_reply)>\s*(\[.*\])\s*</\1>', text, re.S)
+            if not match:
+                continue
+            try:
+                for item in json.loads(match[2]):
+                    raw = item.get('questionItemId') if isinstance(item, dict) else None
+                    if not isinstance(raw, str):
+                        continue
+                    ident = json.loads(raw)
+                    if not isinstance(ident, list) or len(ident) != 3:
+                        continue
+                    name, call, index = ident
+                    if isinstance(call, str) and call in pending and name == pending[call][0] and type(index) is int:
+                        pending[call][1].discard(index)
+                        if not pending[call][1]:
+                            del pending[call]
+            except (ValueError, RecursionError):
+                continue
+    return next(reversed(pending), None)
 
 
 def snapshot(request, home=None, table=None, opened=None, now=None):
@@ -219,7 +270,7 @@ def snapshot(request, home=None, table=None, opened=None, now=None):
     codex = {row['front']: codex_processes(table, row['front']) for row in live if row['provider'] == 'codex'}
     if opened is None:
         opened = monitor.inspect_java_and_logs(set(), {pid for pids in codex.values() for pid in pids}, set())[2] if codex else {}
-    sessions = {}
+    sessions, waiting, unavailable = {}, {}, []
     for row in live:
         front, provider = row['front'], row['provider']
         start = now-table[front]['age']
@@ -229,12 +280,31 @@ def snapshot(request, home=None, table=None, opened=None, now=None):
                 for sid, path, _ in logs.registered_log(home, front, provider, start if provider == 'codebuddy' else None):
                     found = claude_helpers(home, sid, path, front, start, now) if provider == 'claude' else codebuddy_helpers(path, start, now)
             elif provider == 'codex':
-                found = codex_helpers(home, [name for pid in codex[front] for name in opened.get(pid, [])], now)
+                records = list(logs.codex_logs(home, [name for pid in codex[front] for name in opened.get(pid, [])]))
+                found = codex_helpers(records, now)
+                primary = logs.codex_primary(records)
+                if primary:
+                    path = next(path for sid, path, _, _ in records if sid == primary)
+                    # shortcut: at most the final 8 MiB of this rollout are read. If a pending question is
+                    # routinely buried by later tool output, increase this window.
+                    question = codex_question(tail(path, 8 << 20))
+                    if question:
+                        waiting[row['address']] = question
+                else:
+                    # Missing or ambiguous rollout ownership cannot confirm an answer.
+                    unavailable.append(row['address'])
         except (OSError, ValueError, RuntimeError, TypeError, AttributeError, OverflowError):
+            if provider == 'codex':
+                unavailable.append(row['address'])
             found = []
         if found:
             sessions[row['address']] = found
-    return dict(sessions=sessions)
+    result = dict(sessions=sessions)
+    if waiting:
+        result['waiting'] = waiting
+    if unavailable:
+        result['unavailable'] = unavailable
+    return result
 
 
 if __name__ == '__main__':

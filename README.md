@@ -39,6 +39,8 @@ The installer checks five modules in a temporary profile and refuses to overwrit
 
 **Needs input** moves waiting sessions to the top. Read the question in the sidebar, then select the session to answer in its own pane. A helper that needs attention brings its parent forward. Each session has a companion you can follow across tabs and workspaces.
 
+For local Codex sessions with a [readable main log](RECIPE.md#layout-and-controls), Perch also alerts you to unanswered questions while Codex keeps working or finishes the turn. Click the notification to open the pane. The alert clears when you answer.
+
 **Sub-agents** that Claude Code or Codex runs inside its own process have no terminal of their own, so Perch lists each one at work under its session, with its name or what it was asked to do. A session that has stopped stays under Working while one of them is still running. Rest the pointer on a row for the rest of its description and click it to open the session's pane. The row goes when the sub-agent finishes. Start Codex with `--no-daemon` for this: without it the threads live in a background daemon and the pane shows none. A CodeBuddy session that reports its state to Herdr gets the same rows. [What is read and when](RECIPE.md#layout-and-controls)
 
 **Interrupted** comes next. A session whose last turn ended on an API error, such as a usage limit, a dropped connection or an expired login, shows the error under its row instead of looking finished. Click it to open that pane. Perch never retries and never types for you.
@@ -48,6 +50,8 @@ When a session stops, the numbers beside its title say what it left behind: an o
 ![Five companions in Lantern Walk. A speech bubble identifies the session waiting for input.](images/activity.png)
 
 Open **Activity** to see the whole team. Select a companion and press **Enter** to return to its pane. Click the ground or use the arrow keys to move. [Collection](images/collection.png) lets you preview nine moves per companion and double-click to swap. Perch includes **12 original companions and five scenes**.
+
+Select a card, click **Remove companion**, then **Confirm remove**. Perch keeps your filters and page, moving back one page only if the last page empties. At least one companion stays available. **Restore all** brings back the removed companions. The bundled artwork stays on disk.
 
 ## Follow the failed test
 

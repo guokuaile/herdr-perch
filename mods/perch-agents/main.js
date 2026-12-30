@@ -3,7 +3,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, HoverCard } from "gpui-base";
-import { appHome, checking, exec, hc, home, agents, terminals, panes, focused, spaces, run, theme, settings, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { appHome, checking, exec, hc, home, notify, playSound, agents, terminals, panes, focused, spaces, run, theme, settings, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { act, begin } from "./act.js";
 
 function find(node, id) {
@@ -77,6 +77,7 @@ SECTION_STATUS[CUT] = "interrupted";
 // The terminal's own font, for names and numbers.
 const MONO = () => settings().font_family || "JetBrains Mono";
 // Herdr isolates mods: the same tests as the monitor's.
+const sessionMark = list => list.map((a) => [a.address, a.status, a.since].join(":")).join("|");
 const provider = (s) => /claude/i.test(s) ? "claude" : /codex/i.test(s) ? "codex" :
   /^(?:codebuddy(?:[ -]code)?|cbc)(?:\.exe)?$/i.test(s) ? "codebuddy" : "";
 const localTerminal = (id) => typeof id === "string" && /^t[0-9A-Za-z]+$/.test(id);
@@ -192,13 +193,16 @@ export default class Agents extends View {
     this.inner = new Map();
     this.innerMark = "{}";
     this.insideSaid = new Set();
+    this.questions = new Map();
     // shortcut: on Windows outside WSL the script starts PowerShell to list processes, too much for every four
     // seconds: helpers are looked for once a minute there, and whenever a session changes state. List processes
     // without PowerShell to look as often as elsewhere.
     const slow = window()?.platform === "windows" && !settings().wsl;
     // On that clock every tick looks: holding one back would leave two minutes between looks.
     this.quietGap = slow ? 0 : 55000;
-    if (!checking()) this.innerClock = cx.timer.every(slow ? 60000 : 4000, (cx) => { if (window()?.visible) this.lookInside(cx); });
+    if (!checking()) this.innerClock = cx.timer.every(slow ? 60000 : 4000, (cx) => {
+      if (window()?.visible || this.questions.size || agents().some(a => localTerminal(a.address) && provider(a.app || a.program?.name || "") === "codex")) this.lookInside(cx);
+    });
   }
 
   close() { this.refresh?.cancel(); this.stageClock?.cancel(); this.stateClock?.cancel(); this.innerClock?.cancel(); }
@@ -259,22 +263,33 @@ export default class Agents extends View {
     // shortcut: a terminal whose record does not name its processes is left out. Ask hc for them, as poll()
     // does, if sessions on such terminals turn out to run helpers that never show.
     const live = new Map(terminals().filter((k) => k.state === "live" && localTerminal(k.address) && k.pid && k.foreground?.pid).map((k) => [k.address, k]));
-    const list = agents().filter((a) => live.has(a.address));
-    if (!list.length && !this.inner.size) return;
+    const list = agents().filter((a) => live.has(a.address)).map(a => ({ ...a }));
+    if (!list.length && !this.inner.size && !this.questions.size) return;
     // Only a session at work starts a helper. With none at work and no helper known there is little to find:
     // such a list is looked at about once a minute, which makes up for a look that failed or one that came
     // before a helper's record did.
-    const quiet = !this.inner.size && !list.some((a) => a.status === "working");
-    if (quiet && !changed && Date.now() - (this.insideAt ?? 0) < this.quietGap) return;
+    const quiet = !this.inner.size && !this.questions.size && !list.some((a) => a.status === "working");
+    // A hidden window may not render the change from working to done between two looks.
+    const markAtStart = sessionMark(list);
+    if (quiet && !changed && markAtStart === this.insideMark && Date.now() - (this.insideAt ?? 0) < this.quietGap) return;
+    this.insideMark = markAtStart;
     this.insideBusy = true;
     this.insideAt = Date.now();
     this.insideAgain = false;
     const look = this.insideLooks = (this.insideLooks ?? 0) + 1;
+    const sessions = list.map((a) => described(a, live.get(a.address)));
     cx.spawn(async (cx) => {
-      let found = {}, trouble = "";
+      let found = {}, waiting = {}, unavailable = [], trouble = "";
       try {
-        const out = await python("session_helpers.py", () => ({ sessions: list.map((a) => described(a, live.get(a.address))) }), 10000);
-        if (out.code === 0) found = JSON.parse(out.stdout).sessions;
+        const out = await python("session_helpers.py", () => ({ sessions }), 10000);
+        if (out.code === 0) {
+          const data = JSON.parse(out.stdout);
+          found = data.sessions;
+          waiting = data.waiting ?? {};
+          unavailable = data.unavailable ?? [];
+          const lost = unavailable.filter(address => this.questions.has(address));
+          if (lost.length) trouble = "Codex log unavailable: " + lost.join(", ");
+        }
         else trouble = "exit " + out.code + " " + String(out.stderr ?? "").trim().split("\n").pop();
       } catch (e) {
         // A look that failed shows no helpers: a row that cannot be confirmed must not go on spinning.
@@ -288,8 +303,32 @@ export default class Agents extends View {
         this.insideSaid.add(trouble);
         console.log("perch-agents: could not look for helpers inside sessions: " + trouble.slice(0, 300));
       }
+      // The question ID stays local; other modules only need the pane and status stamp.
+      const current = new Map(agents().map(a => [a.address, a]));
+      const fronts = new Map(terminals().filter(k => k.state === "live").map(k => [k.address, k.foreground?.pid]));
+      const questions = new Map(), stamps = {};
+      for (const [i, a] of list.entries()) {
+        const now = current.get(a.address), old = this.questions.get(a.address), front = sessions[i].front;
+        if (!now || now.pane !== a.pane || sessions[i].provider !== "codex" || front !== fronts.get(a.address)) continue;
+        const failed = unavailable.length ? unavailable.includes(a.address) : !!trouble;
+        const stale = now.status !== a.status || now.since !== a.since;
+        const same = old?.front === front && old.pane === now.pane;
+        const id = failed || stale ? same && old.id : waiting[a.address];
+        if (!id) continue;
+        const stamp = { pane: now.pane, since: now.since };
+        questions.set(a.address, { ...stamp, id, front });
+        stamps[a.address] = stamp;
+        if (old?.id !== id && now.status !== "blocked") {
+          if (settings().sounds?.enabled) playSound("blocked");
+          notify({ title: "Codex 等你回答", body: a.space_name, action: { name: "pane.focus", args: { terminal: a.address } } });
+        }
+      }
+      const updated = JSON.stringify([...questions]) !== JSON.stringify([...this.questions]);
+      this.questions = questions;
+      if ((updated || changed) && JSON.stringify(shared("perch.codexQuestions") ?? {}) !== JSON.stringify(stamps))
+        setShared("perch.codexQuestions", stamps);
       const mark = JSON.stringify(found);
-      if (mark !== this.innerMark) {
+      if (updated || mark !== this.innerMark) {
         this.innerMark = mark;
         this.inner = new Map(Object.entries(found));
         cx.notify();
@@ -419,7 +458,7 @@ export default class Agents extends View {
   }
 
   askRow(t, address) {
-    const prompt = this.asks.get(address)?.text || "Open terminal to review";
+    const prompt = this.asks.get(address)?.text || (this.questions.has(address) ? "Codex 等你回答" : "Open terminal to review");
     return div().id("ask-"+address).ml(28).mr(9).mb(5).px(7).py(4).flex_none().min_w(0)
       .rounded(5).bg(t.blocked+"15").text_color(t.blocked).text_size(12).cursor_pointer()
       .hover(x => x.bg(t.blocked+"2b")).tooltip(prompt).accessibility_label(prompt)
@@ -525,15 +564,20 @@ export default class Agents extends View {
     let list = agents();
     const saved = shared("perch.roles");
     const roles = new Map(Array.isArray(saved) ? saved.filter(e => Array.isArray(e) && e.length === 2) : []);
-    const byAddress = new Map(list.map(a => [a.address, a]));
-    this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
     this.migratePins(all);
     const shown = focused()?.agent;
     const now = Date.now();
-    this.track(list, now);
-    const mark = list.map((a) => [a.address, a.status, a.since].join(":")).join("|");
+    const mark = sessionMark(list);
     if (mark !== this.polled) { this.polled = mark; this.poll(cx); this.lookInside(cx, true); }
+    list = list.map(a => {
+      const ask = this.questions.get(a.address);
+      return ask && a.status !== "blocked" && a.pane === ask.pane && a.since === ask.since
+        ? { ...a, status: "blocked", question: ask.id } : a;
+    });
+    const byAddress = new Map(list.map(a => [a.address, a]));
+    this.listed = new Map(list.map((a) => [a.address, a.status]));
+    this.track(list, now);
     const pending = list.filter(a => a.status === "blocked");
     const helpers = all.filter(k => k.parent && k.state === "live" && !this.listed.has(k.address) && kidStatus(k, this.listed) === "blocked");
     this.readAsks(collapsed ? [] : [...pending,...helpers], cx);

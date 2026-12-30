@@ -47,7 +47,7 @@ function element(){
 const pic = src=>{pics.push(src);return element()};
 const host={...model,act,begin,Launcher:class{},View:class{},div:element,h_flex:element,image:pic,svg:pic,
   theme:()=>({}),layout:()=>tree,checking:()=>false,focused:()=>focus,openOverlay:s=>{overlay=s},
-  shared:k=>{if(k==='perch.roles.remaining')return remaining;if(k==='perch.workspaceRoles')return spaceRoles;
+  shared:k=>{if(k==='perch.removedRoles')return [];if(k==='perch.roles.remaining')return remaining;if(k==='perch.workspaceRoles')return spaceRoles;
     assert.equal(k,'perch.roles');return saved},
   setShared:(k,v)=>{if(k==='perch.roles.remaining'){deckWrites++;remaining=v;return}
     assert.equal(k,'perch.roles');writes++;saved=v},crew:()=>rows.map(r=>({...r}))};
@@ -218,6 +218,28 @@ for(const workspace of [false,true]){
   assert.deepEqual(state[key+'.remaining'],[a]);
 }
 console.log('Shuffle: two full rounds of distinct serial draws per list, JSON restart after each, no re-draw, cross-list avoidance OK');
+{
+  const slugs=[...model.bySlug.keys()], removed=slugs.slice(1);
+  assert.deepEqual(model.activeRoles(removed).map(role=>role.slug),[slugs[0]]);
+  assert.equal(model.activeRoles(slugs).length,slugs.length,'Removing every role keeps a usable catalog');
+  assert.equal(model.activeRoles(['unknown',null]).length,slugs.length);
+  assert.equal(model.activeRoles(null).length,slugs.length);
+  for(const workspace of [false,true]){
+    const key=workspace?'perch.workspaceRoles':'perch.roles';
+    const makeRow=id=>workspace?{id}:{space:'s',tab:'t',pane:'p'+id,address:id};
+    const row=makeRow('old'), extra=makeRow('new');
+    const rowKey=workspace?row.id:model.identity(row);
+    const state={'perch.removedRoles':removed,[key]:[[rowKey,slugs[1]]],[key+'.remaining']:[slugs[2],slugs[0]]};
+    const read=k=>state[k],write=(k,v)=>{state[k]=v};
+    const pair=model.bindRoles([row,extra],workspace,read,write);
+    assert.deepEqual(pair.map(([,slug])=>slug),[slugs[0],slugs[0]],'Saved and overflow allocations exclude removed roles');
+    assert.deepEqual(state[key+'.remaining'],[],'The remaining pool excludes removed roles');
+    assert.deepEqual(model.bindRoles([row,extra],workspace,read,write),pair,'Overflow assignments stay stable');
+    state[key]=[[rowKey,slugs[3]]];
+    assert.equal(model.bindRoles([row],workspace,read,write)[0][1],slugs[0],'A removed swap target rebinds');
+  }
+}
+console.log('Removed companions: catalog fallback, saved bindings, remaining pool, overflow and swap rebind OK');
 focus.pane='p1';
 sidebar.size.px=223;
 const child={...agent,pane:null,address:'child',parent:'t1',helper:true};

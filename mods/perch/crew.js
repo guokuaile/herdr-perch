@@ -1,7 +1,16 @@
-import { agents, terminals, panes, spaces, props, closeOverlay, run, notify } from "herdr";
+import { agents, shared, terminals, panes, spaces, props, closeOverlay, run, notify } from "herdr";
+
+export function sessionAgents() {
+  const asks = shared("perch.codexQuestions");
+  return agents().map(a => {
+    const ask = asks?.[a.address];
+    return ask && ask.pane === a.pane && ask.since === a.since
+      ? { ...a, status: "blocked" } : a;
+  });
+}
 
 export function crew() {
-  const all = agents();
+  const all = sessionAgents();
   const members = new Map(all.map(a => [a.address, a]));
   const live = terminals().filter(t => t.state === "live" && t.parent);
   const helpers = new Map(live.map(k => [k.address, k]));

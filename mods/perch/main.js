@@ -1,12 +1,12 @@
 import {div,image,svg} from "gpui-kit";
 import {h_flex,v_flex,Input,InputState} from "gpui-base";
-import {agents,focused,checking,props,theme,window,settings,home,panes,layout,layoutOptions,run,nextCommand,appHome,exec,notify,openOverlay,closeOverlay,shared,setShared} from "herdr";
+import {focused,checking,props,theme,window,settings,home,panes,layout,layoutOptions,run,nextCommand,appHome,exec,notify,openOverlay,closeOverlay,shared,setShared} from "herdr";
 import {Launcher} from "./launch.js";
 import {Desk} from "./desk.js";
-import {crew,jump} from "./crew.js";
+import {crew,jump,sessionAgents} from "./crew.js";
 import roles from "./roles.js";
 import Workspaces from "./workspaces.js";
-import {scenes,labels,moves,groups,groupName,petName,matches,bindRoles,bySlug,swap,pose} from "./model.js";
+import {scenes,labels,moves,groups,groupName,petName,matches,bindRoles,activeRoles,swap,pose} from "./model.js";
 import {pageSize,sync,advance,freeze,steer,at} from "./paths.js";
 import {act,begin} from "./act.js";
 
@@ -72,10 +72,11 @@ function sky(key,w,h,zoom){
 // companion. Its own draw stays saved for the session it may start.
 function bindCompanions(rows) {
   const bound=bindRoles(rows,false,shared,checking()?null:setShared);
+  const available=activeRoles(shared("perch.removedRoles"));
   const saved=shared("perch.workspaceRoles");
   const spaces=new Map(Array.isArray(saved)?saved.filter(Array.isArray):[]);
   for(const a of rows){
-    const pet=a.shell&&bySlug.get(spaces.get(a.space));
+    const pet=a.shell&&available.find(p=>p.slug===spaces.get(a.space));
     if(pet){a.own=a.pet;a.pet=pet}
   }
   return bound;
@@ -229,6 +230,7 @@ export default class Perch extends Launcher {
     this.keyFocus.focus();cx.notify();
   }
   change(mode,cx){
+    this.confirmRole=null;
     if(mode==="terminal"){this.back();return}
     if(mode!=="gallery")this.direct=false;
     if(mode==="desk"){
@@ -264,7 +266,7 @@ export default class Perch extends Launcher {
     const caption=div().flex_1().min_w(0).text_size(12.5).truncate().child(label);
     let hint=folder||label;
     let metrics;
-    const a=p.status && agents().find(a=>a.pane===pane && a.address===p.terminal);
+    const a=p.status && sessionAgents().find(a=>a.pane===pane && a.address===p.terminal);
     if (a) {
       head.on_size_change((dim,cx)=>{
         const compact=dim.width/(settings().zoom||1)<365;
@@ -282,8 +284,9 @@ export default class Perch extends Launcher {
     }
     head.child(caption.tooltip(hint));
     if (metrics) head.child(metrics);
-    if(p.status==="working")head.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900));
-    if(p.status==="blocked"||p.status==="done")head.child(div().size(7).rounded(4).bg(t[p.status]).tooltip(labels[p.status]));
+    const state=a?.status||p.status;
+    if(state==="working")head.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900));
+    if(state==="blocked"||state==="done")head.child(div().size(7).rounded(4).bg(t[state]).tooltip(labels[state]));
     if(this.overSplit)for(const [icon,tip,action,direction] of [
       ["split-right","向右分屏","pane.split","right"],["split-down","向下分屏","pane.split","down"],
       [p.zoomed?"unzoom":"zoom",p.zoomed?"还原分屏":"放大分屏","pane.zoom"],["close","关闭分屏","pane.close"]
@@ -421,7 +424,7 @@ export default class Perch extends Launcher {
     }
     const bottom=row(6).flex_none().w_full().px(12).h(54).bg(t.perchPaper||t.background).border_t(1).border_color(t.border);
     if(!current){
-      view.child(place(w*.5-43,h*.64,86,93).child(art(roles[0],0).size_full()));
+      view.child(place(w*.5-43,h*.64,86,93).child(art(activeRoles(shared("perch.removedRoles"))[0],0).size_full()));
       bottom.child(words("Open a terminal to meet your companion",13,t.muted)).child(fill())
         .child(chip("empty-party","Collection",(_e,cx)=>this.change("gallery",cx)))
         .child(chip("empty-end","Back to terminal",()=>this.back(),true));
@@ -449,17 +452,22 @@ export default class Perch extends Launcher {
   }
   gallery(current,w,h){
     const t=theme(),narrow=w<800,detailW=narrow?201:Math.min(320,w*.29);
-    const list=roles.filter(p=>matches(p,this.query,this.group));
+    const available=activeRoles(shared("perch.removedRoles"));
+    const list=available.filter(p=>matches(p,this.query,this.group));
     const cols=Math.max(2,Math.min(7,Math.floor((w-detailW-48)/116)));
     const per=cols*Math.max(1,Math.min(5,Math.floor((h-220)/111)));
     const pages=Math.max(1,Math.ceil(list.length/per));
     const page=Math.min(this.offset,pages-1);
-    const selected=this.sample||current?.pet||roles[0];
+    const selected=available.find(p=>p.slug===this.sample?.slug)||current?.pet||available[0];
+    if(this.confirmRole?.slug!==selected.slug)this.confirmRole=null;
     const holder=v_flex().flex_1().min_h(0).min_w(0).gap(7);
     const search=Input.new(this.search).flex_1().min_w(0).bg(t.surface).text_color(t.foreground)
       .text_size(12.5).h(30).px(9).border(1).border_color(t.border).rounded(6);
-    holder.child(row(8).h(32).flex_none().child(search).child(words(list.length+" / "+roles.length,12,t.muted))
-      .child(chip("clear","Reset",(_e,cx)=>{this.query="";this.offset=0;this.group="全部";this.search.set_value("");cx.notify()})));
+    holder.child(row(8).h(32).flex_none().child(search).child(words(list.length+" / "+available.length,12,t.muted))
+      .child(chip("clear","Reset",(_e,cx)=>{this.query="";this.offset=0;this.group="全部";this.search.set_value("");cx.notify()}))
+      .when(available.length<roles.length,el=>el.child(chip("restore-roles","Restore all ("+(roles.length-available.length)+")",(_e,cx)=>{
+        this.confirmRole=null;setShared("perch.removedRoles",[]);cx.notify();
+      }).tooltip("Return all removed companions to the collection"))));
     const filters=row(4).id("series").h(31).flex_none().w_full().overflow_x_scrollbar();
     for(const tag of groups)filters.child(chip("tag-"+tag,groupName(tag),(_e,cx)=>{this.group=tag;this.offset=0;cx.notify()},this.group===tag).px(8));
     holder.child(filters);
@@ -476,7 +484,7 @@ export default class Perch extends Launcher {
           .bg(active?t.selected:t.surface).border(1).border_color(active?t.accent:t.border).px(5).items_center().justify_center()
           .cursor_pointer().hover(s=>s.bg(t.hover)).accessibility_label(petName(pet)+" · "+info)
           .tooltip(petName(pet)+" · "+pet.slug+" · "+pet.creator).on_click((e,cx)=>{
-            this.sample=pet;this.manual=0;cx.notify();
+            this.confirmRole=null;this.sample=pet;this.manual=0;cx.notify();
             if(e.click_count>=2&&current)this.putOn(current,pet,cx);
           }).child(art(pet,0).w(59).h(64))
           .child(words(petName(pet),12,active?t.accent:t.foreground).font_semibold().truncate())
@@ -501,6 +509,24 @@ export default class Perch extends Launcher {
       panel.child(words(caption(current),12,t.muted).truncate());
       panel.child(chip("apply",identity?(this.direct?"Back to terminal":"Back to scene"):partner?"Swap companions":"Choose companion",(_e,cx)=>this.putOn(current,selected,cx),true).h(29));
       if(partner)panel.child(words("Paired with "+partner,12,t.muted).truncate());
+    }
+    if(available.length>1&&list.includes(selected)){
+      const armed=this.confirmRole?.slug===selected.slug;
+      const label=armed?"Confirm remove":"Remove companion";
+      panel.child(chip("delete-role",label,(_e,cx)=>{
+        if(this.confirmRole?.slug!==selected.slug){
+          this.confirmRole={slug:selected.slug,at:Date.now()};cx.notify();return;
+        }
+        if(Date.now()-this.confirmRole.at<600)return;
+        this.confirmRole=null;
+        const i=list.indexOf(selected);
+        this.sample=list[i+1]||list[i-1];this.manual=0;
+        this.offset=Math.min(page,Math.max(0,Math.ceil((list.length-1)/per)-1));
+        setShared("perch.removedRoles",roles.filter(p=>p===selected||!available.includes(p)).map(p=>p.slug));
+        cx.notify();
+      }).text_color(t.ansi1).accessibility_label(label+" · "+petName(selected))
+        .tooltip("Remove "+petName(selected)+" from this collection. Restore all brings it back.")
+        .when(armed,el=>el.bg(t.ansi1+"1a").on_mouse_down_out((_e,cx)=>{this.confirmRole=null;cx.notify()})));
     }
     return h_flex().flex_1().w_full().min_h(0).items_stretch().p(narrow?8:12).gap(narrow?8:12).bg(t.perchPaper||t.background).child(holder).child(panel);
   }

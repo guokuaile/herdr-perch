@@ -2,7 +2,7 @@
 import { SessionMonitor } from "./monitor.js";
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, focused, run, openOverlay, closeOverlay, props, layoutOptions, theme, window, layout, settings, updates, setShared } from "herdr";
+import { spaces, panes, agents, shared, focused, run, openOverlay, closeOverlay, props, layoutOptions, theme, window, layout, settings, updates, setShared } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -189,6 +189,9 @@ export default class Tabs extends View {
     const space = spaces().find(p => p.active);
     const glass = /^glass(10|20|30)$/.test(layoutOptions().desktop_glass);
     if (props()?.footer) return this.footer(t, space, glass, cx);
+    const asks = shared("perch.codexQuestions");
+    const waiting = new Set(asks ? agents().filter(a => asks[a.address] && asks[a.address].pane === a.pane &&
+      asks[a.address].since === a.since).map(a => a.tab) : []);
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
@@ -207,6 +210,7 @@ export default class Tabs extends View {
       const lead = panes().find(p => p.tab === c.id && p.program?.agent) ?? panes().find(p => p.tab === c.id);
       const program = lead?.program;
       const name = label(c, lead);
+      const status = waiting.has(c.id) ? "blocked" : c.status;
       return h_flex().id(`tab-${c.id}`).relative().h(27).px(8).gap(5).rounded_t(9).items_center().flex_none().text_size(12.2).tooltip(name)
         // A rename or status dot on this or an earlier tab can push the active one out.
         .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
@@ -222,8 +226,8 @@ export default class Tabs extends View {
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14)))
         .child(div().max_w(128).truncate().child(c.zoomed ? `${name} Z` : name))
-        .when(c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-        .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).bg(t[c.status])))
+        .when(status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
+        .when(status === "blocked" || status === "done", el => el.child(div().size(6).rounded(3).bg(t[status])))
         .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
     };
     const root = layout(), sidebar = find(root, "sidebar"), w = window();

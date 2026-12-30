@@ -248,6 +248,39 @@ class Codex(Base):
         marks = [dict(type='event_msg', payload=dict(type=e)) if isinstance(e, str) else e for e in events]
         return str(self.write(self.home/'.codex'/'sessions'/'2026'/'01'/'01'/('rollout-2026-01-01T00-00-00-%s.jsonl' % sid), [meta]+marks, age))
 
+    def test_async_question_stays_pending_until_matching_answer(self):
+        self.table[FRONT]['name'] = 'codex'
+        call = dict(type='response_item', payload=dict(type='function_call', name='request_user_input_async',
+                    call_id='call-a', arguments=json.dumps(dict(questions=[dict(title='Example?')]))))
+        accepted = dict(type='response_item', payload=dict(type='function_call_output', call_id='call-a',
+                        output=json.dumps(dict(accepted=True))))
+        item = json.dumps(['request_user_input_async', 'call-a', 0])
+        answer = json.dumps([dict(questionItemId=item, answer='yes')])
+        reply = dict(type='response_item', payload=dict(type='message', role='user',
+                     content=[dict(type='input_text', text=f'<send_user_message_question_reply>{answer}</send_user_message_question_reply>')]))
+        request = dict(sessions=[dict(address='t1', pid=SHELL, front=FRONT, provider='codex')])
+        def look(events, other=()):
+            root = self.rollout(SID, events)
+            return helpers.snapshot(request, home=self.home, table=self.table, now=self.now, opened={FRONT: [root, *other]})
+        self.assertEqual(look(['task_started', call, accepted]).get('waiting'), {'t1': 'call-a'})
+        self.assertEqual(look(['task_started', call, accepted, 'task_complete']).get('waiting'), {'t1': 'call-a'})
+        self.assertNotIn('waiting', look(['task_started', call, accepted, reply]))
+        self.assertEqual(look(['task_started', call, accepted, dict(type='response_item', payload=dict(type='message', role='user', content='unrelated'))]).get('waiting'), {'t1': 'call-a'})
+        self.assertNotIn('waiting', look(['task_started', call, accepted, 'task_complete', 'task_started']))
+        self.assertNotIn('waiting', look(['task_started', call, dict(type='response_item', payload=dict(type='function_call_output', call_id='call-a', output=json.dumps(dict(accepted=False))))]))
+        child = self.rollout(KID, ['task_started', call, accepted], 'sub')
+        self.assertNotIn('waiting', look(['task_started'], (child,)))
+        self.assertNotIn('Example?', json.dumps(look(['task_started', call, accepted])))
+
+    def test_missing_or_ambiguous_primary_is_not_an_answer(self):
+        self.table[FRONT]['name'] = 'codex'
+        request = dict(sessions=[dict(address='t1', pid=SHELL, front=FRONT, provider='codex')])
+        for opened in ([], [self.rollout(SID, ['task_started']), self.rollout(KID, ['task_started'])]):
+            got = helpers.snapshot(request, home=self.home, table=self.table, now=self.now,
+                                   opened={FRONT: opened})
+            self.assertEqual(got.get('unavailable'), ['t1'])
+            self.assertNotIn('waiting', got)
+
     def test_only_the_helpers_the_process_holds_open_and_that_are_mid_turn_are_listed(self):
         self.table[FRONT]['name'] = 'codex'
         root = self.rollout(SID, ['task_started'])

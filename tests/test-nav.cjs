@@ -8,6 +8,7 @@ function element(){let id;const view=new Proxy({}, {get(_,key){return (...args)=
  if(key==='id'){id=args[0];order.push(id)}
  if(key==='bg')colors.push(args[0]);
  if(key==='on_click'&&id)handlers.set(id,args[0]);
+ if(key==='on_mouse_down_out'&&id)handlers.set(id+'-outside',args[0]);
  if(key==='on_mouse_up'&&id)handlers.set(id+'-up',args[1]);
  if(key==='on_window_mouse_move')handlers.set('edge',args[0]);
  if(key==='when'&&args[0])args[1](view);
@@ -171,3 +172,44 @@ for(const [mode,file] of Object.entries(paletteFiles)){
  }
 }
 console.log("Top strip, navigation, active tab tint and solid restore checked");
+{
+  const store={},key='perch.removedRoles';
+  let now=1000;
+  Object.assign(api,{...model,roles:pets,Input:{new:element},shared:k=>store[k],setShared:(k,v)=>{store[k]=v},Date:{now:()=>now}});
+  Object.assign(a,{query:'Perch',group:'全部',offset:2,rows:[],sample:null});
+  const draw=()=>{handlers.clear();a.gallery(null,500,320);return order.filter(id=>id.startsWith('gallery-')).at(-1)};
+  const select=i=>{tap('card-'+pets[i].slug);draw()};
+  const remove=()=>{tap('delete-role');draw();now+=800;tap('delete-role')};
+  assert.equal(draw(),'gallery-2');
+  select(4);
+  assert.ok(handlers.has('delete-role'),'a companion can be removed');
+  tap('delete-role');draw();tap('delete-role');assert.equal(store[key],undefined,'ignore double clicks');
+  tap('delete-role-outside');draw();now+=800;tap('delete-role');assert.equal(store[key],undefined,'outside cancels');
+  select(5);now+=800;tap('delete-role');assert.equal(store[key],undefined,'selection change cancels');
+  select(4);remove();
+  assert.deepEqual([...store[key]],[pets[4].slug]);
+  assert.equal(draw(),'gallery-2');assert.equal(a.query,'Perch');assert.equal(a.sample.slug,pets[5].slug);
+  assert.ok(!handlers.has('card-'+pets[4].slug));
+  tap('restore-roles');draw();assert.ok(handlers.has('card-'+pets[4].slug));
+  store[key]=pets.slice(5).map(p=>p.slug);draw();select(4);remove();
+  assert.equal(draw(),'gallery-1','only an emptied last page moves back');assert.equal(a.sample.slug,pets[3].slug);
+  store[key]=pets.slice(1).map(p=>p.slug);draw();assert.ok(!handlers.has('delete-role'));
+  tap('restore-roles');draw();assert.equal(model.activeRoles(store[key]).length,pets.length);
+  console.log('Companion removal, confirmation, page, filters, neighbor, last role and restore checked.');
+}
+{
+  const agent={app:'codex',address:'t1',pane:'p1',tab:'one',since:100,status:'working'};
+  const stamp={pane:'p1',since:100};
+  const shared=k=>k==='perch.codexQuestions'?{t1:stamp}:null;
+  const js=fs.readFileSync(root+'/mods/perch/crew.js','utf8').replace(/^import .*;$/gm,'').replace(/^export /gm,'');
+  const env={shared,agents:()=>[agent],terminals:()=>[],panes:()=>[],spaces:()=>[]};
+  const team=vm.runInNewContext(js+'\ncrew',env);
+  Object.assign(host,env,{spaces:host.spaces,theme:()=>({blocked:'ask-dot'})});
+  for(const [pane,since,waiting] of [['p1',100,true],['p1',101,false],['p2',100,false]]){
+    Object.assign(stamp,{pane,since});
+    assert.equal(team()[0].status,waiting?'blocked':'working');
+    colors.length=0;render();assert.equal(colors.includes('ask-dot'),waiting);
+  }
+  assert.equal(agent.status,'working');
+  console.log('Only a matching Codex pane and status timestamp mark the tab and companion as waiting.');
+}

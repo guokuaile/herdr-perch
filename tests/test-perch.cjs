@@ -4,7 +4,7 @@ const read=file=>fs.readFileSync(root+'/mods/'+file+'.js','utf8').replace(/^impo
 const shell={window:()=>({platform:process.platform==="win32"?"windows":"linux"}),settings:()=>({}),View:class{},exec:async (f,args,options)=>{const v=cp.spawnSync(f,args,{...options,encoding:"utf8"}); if(v.error)throw v.error;return {code:v.status,stdout:v.stdout,stderr:v.stderr}},
 readTextFile:async p=>{if(!fs.existsSync(p))return null;if(fs.statSync(p).size>1048576)throw Error("Text file exceeds 1 MiB");return fs.readFileSync(p,"utf8")}};
 const local=new Map();
-const api={...shell,props:()=>({}),checking:()=>false,window:()=>({visible:true}),localStorage:{getItem:k=>local.get(k),setItem:(k,v)=>local.set(k,v),removeItem:k=>local.delete(k)}};
+const api={...shell,props:()=>({}),checking:()=>false,window:()=>({visible:true}),shared:()=>undefined,setShared:()=>{},localStorage:{getItem:k=>local.get(k),setItem:(k,v)=>local.set(k,v),removeItem:k=>local.delete(k)}};
 const {Agents,question,RANK,SIGNAL,SECTION,SECTION_STATUS,familyRank,CUT,kidStatus}=vm.runInNewContext(read('perch-agents/main')+'\n;({Agents,question,RANK,SIGNAL,SECTION,SECTION_STATUS,familyRank,CUT,kidStatus})',api);
 assert.deepEqual(Object.keys(SIGNAL).sort((a,b)=>SIGNAL[b]-SIGNAL[a]),['blocked','working','idle','done'],
   'A folded group shows running work before idle or finished sessions');
@@ -349,6 +349,44 @@ queue(async()=>{
   fresh.render(sched);
   assert.equal(inside().length,1,'drawing after a change of state looks inside');
   await settle();
+  // An accepted Codex question can outlive the host's working and done states.
+  {
+    const session={address:'t1',pane:'p1',space:'s',space_name:'demo',tab:'tab',status:'working',since:200,seq:1,app:'codex',title:'x'};
+    const terminal={address:'t1',state:'live',pid:11,foreground:{pid:12},created_ms:3000,report:{app:'codex'}};
+    const notifications=[],sounds=[],sharedStore={};let tick;
+    Object.assign(api,{agents:()=>[session],terminals:()=>[terminal],notify:n=>notifications.push(n),
+      settings:()=>({sounds:{enabled:true}}),playSound:key=>sounds.push(key),
+      shared:key=>sharedStore[key],setShared:(key,value)=>{sharedStore[key]=value},
+      hc:async()=>({code:0,stdout:JSON.stringify({text:'Which build?'})})});
+    const panel=new Agents();panel.init({},{timer:{every:(ms,fn)=>{if(ms===4000)tick=fn}}});
+    const redraw=async()=>{ids.length=0;panel.render(sched);await settle()};
+    reply={code:0,stdout:JSON.stringify({sessions:{},waiting:{t1:'call-a'}})};
+    await redraw();await redraw();
+    assert.deepEqual(rows(),['sec-4','ag-t1'],'pending async question moves a working Codex to Needs input');
+    assert.equal(notifications.length,1);
+    assert.deepEqual(plain(sharedStore['perch.codexQuestions']),{t1:{pane:'p1',since:200}});
+    assert.equal(JSON.stringify(sharedStore).includes('Which build?'),false);
+    fail='timeout';panel.lookInside(sched);await settle();await redraw();
+    assert.deepEqual(rows(),['sec-4','ag-t1'],'unreadable log is not an answer');
+    fail=false;session.status='done';session.since++;await redraw();await redraw();
+    assert.deepEqual(rows(),['sec-4','ag-t1'],'completion is not an answer');
+    reply=answer({});panel.lookInside(sched);await settle();await redraw();
+    assert.deepEqual(rows(),['sec-3','ag-t1'],'matching reply clears the pending question');
+    assert.deepEqual(plain(sharedStore['perch.codexQuestions']),{});
+    session.status='done';session.since++;api.window=()=>({visible:false});reply={code:0,stdout:JSON.stringify({sessions:{},waiting:{t1:'call-b'}})};
+    tick(sched);await settle();assert.equal(notifications.length,2,'first background question discovered after completion, without a redraw');
+    assert.deepEqual(sounds,['blocked','blocked']);
+    session.status='working';api.agents=()=>[{...session,address:'t2',pane:'p2',app:'claude-code'},session];
+    api.terminals=()=>[{...terminal,address:'t2',pid:20,foreground:{pid:21}},{...terminal,parent:'t2'}];
+    sharedStore['perch.roles']=[[JSON.stringify(['s','tab','p1','t1']),'pip']];
+    await redraw();await redraw();
+    assert.equal(panel.stage.seen.get('sub:t1')?.status,'blocked','a nested session also plays the waiting animation');
+    terminal.foreground.pid++;fail='timeout';panel.lookInside(sched);await settle();
+    assert.equal(panel.questions.size,0,'a new foreground process cannot inherit the prior question');
+    fail=false;session.status='blocked';reply={code:0,stdout:JSON.stringify({sessions:{},waiting:{t1:'native'}})};
+    panel.lookInside(sched,true);await settle();
+    assert.equal(notifications.length,2,'native blocked status owns its notification');
+  }
   for(const name of Object.keys(api))if(!(name in prior))delete api[name];
   Object.assign(api,prior);
   console.log('helpers inside: one look, a look at every change of state, quiet lists once a minute, failed look clears and is said once, Windows and WSL launchers, one tree, click to the session, family placement OK');
